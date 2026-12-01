@@ -106,7 +106,7 @@ fun StatusMiuix(
                                     modifier = Modifier.padding(bottom = 12.dp),
                                 )
                                 CheckRow(
-                                    label = stringResource(R.string.status_framework),
+                                    label = stringResource(R.string.status_systemui_connection),
                                     value = if (state.connected) {
                                         stringResource(R.string.status_connected)
                                     } else {
@@ -114,10 +114,9 @@ fun StatusMiuix(
                                     },
                                     ok = state.connected,
                                 )
-                                CheckRow(
+                                InfoRow(
                                     label = stringResource(R.string.status_scope),
                                     value = stringResource(R.string.status_scope_value),
-                                    ok = state.connected,
                                 )
                                 CheckRow(
                                     label = stringResource(R.string.status_module),
@@ -127,15 +126,6 @@ fun StatusMiuix(
                                         stringResource(R.string.status_disabled)
                                     },
                                     ok = state.moduleEnabled,
-                                )
-
-                                CheckRow(
-                                    label = stringResource(R.string.status_last_read),
-                                    value = when {
-                                        state.secondsAgo < 0 -> stringResource(R.string.status_never)
-                                        else -> stringResource(R.string.status_seconds_ago, state.secondsAgo)
-                                    },
-                                    ok = state.connected,
                                     bottomPadding = 0.dp,
                                 )
                             }
@@ -170,8 +160,8 @@ fun StatusMiuix(
                                     state.systemVersion,
                                 )
                                 InfoRow(
-                                    stringResource(R.string.status_android),
-                                    state.androidVersion,
+                                    stringResource(R.string.status_security_patch),
+                                    state.securityPatch,
                                 )
                                 InfoRow(
                                     stringResource(R.string.status_screen_width),

@@ -8,10 +8,6 @@ public final class PoemConfig {
     public static final int SPEED_MAX = 480;
     public static final int SPEED_DEFAULT = 120;
 
-    public static final String[] WHITELIST_DEFAULTS = {
-            "me.weishu.kernelsu",
-            "org.lsposed.manager",
-    };
     public static final int CLOCK_MIN = 0;
     public static final int CLOCK_MAX = 600;
     public static final int CLOCK_DEFAULT = 10;
@@ -19,12 +15,11 @@ public final class PoemConfig {
     public boolean enabled = false;
     public int speedPx = SPEED_DEFAULT;
     public int clockSeconds = CLOCK_DEFAULT;
-    public boolean showAuthor = true;
-    public boolean showSource = true;
     public boolean bobEnabled = false;
     public boolean landscapePause = true;
     public boolean lockscreenPause = true;
     public boolean debugLog = false;
+    public String debugSession = "";
     public String orderMode = PoemLibrary.ORDER_SEQUENTIAL;
     public List<String> whitelist = new ArrayList<>();
 
@@ -38,18 +33,7 @@ public final class PoemConfig {
     public long configRevision = 0L;
 
     public java.util.List<HoleRects.Hole> holes() {
-        return HoleRects.parse(encodeHoles());
-    }
-
-    private String encodeHoles() {
-        String raw = holesJson == null ? "" : holesJson.trim();
-        if (raw.isEmpty() || "[]".equals(raw)) {
-            return "";
-        }
-        if (raw.startsWith("[")) {
-            return HoleRects.encode(HoleRects.fromJson(raw));
-        }
-        return raw;
+        return HoleRects.parse(holesJson == null ? "" : holesJson.trim());
     }
     public PoemConfig normalized() {
         int s = clamp(speedPx, SPEED_MIN, SPEED_MAX);
@@ -98,12 +82,11 @@ public final class PoemConfig {
         c.enabled = enabled;
         c.speedPx = speedPx;
         c.clockSeconds = clockSeconds;
-        c.showAuthor = showAuthor;
-        c.showSource = showSource;
         c.bobEnabled = bobEnabled;
         c.landscapePause = landscapePause;
         c.lockscreenPause = lockscreenPause;
         c.debugLog = debugLog;
+        c.debugSession = debugSession;
         c.orderMode = orderMode;
         c.whitelist = whitelist == null ? new ArrayList<>() : new ArrayList<>(whitelist);
         c.whitelistSeeded = whitelistSeeded;

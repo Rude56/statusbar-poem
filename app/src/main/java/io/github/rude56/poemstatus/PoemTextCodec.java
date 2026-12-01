@@ -1,115 +1,184 @@
 package io.github.rude56.poemstatus;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 public final class PoemTextCodec {
-    public static final char SEPARATOR = '|';
+    private static final String OLD_HEADER = "# statusbar-poem:";
+    private static final String ESCAPE = "\\\\";
+    private static final String DISABLED = ESCAPE + '0';
+    private static final Pattern LINE_BREAK = Pattern.compile("\\R");
+
     private PoemTextCodec() {
     }
-    public static String encode(List<PoemItem> items) {
-        StringBuilder sb = new StringBuilder();
-        if (items != null) {
-            for (PoemItem p : items) {
-                if (p == null || p.text == null || p.text.trim().isEmpty()) {
-                    continue;
-                }
-                sb.append(p.text.trim());
-                if (!p.author.isEmpty() || !p.source.isEmpty()) {
-                    sb.append(SEPARATOR).append(p.author);
-                }
-                if (!p.source.isEmpty()) {
-                    sb.append(SEPARATOR).append(p.source);
-                }
-                sb.append('\n');
-            }
-        }
-        return sb.toString();
+
+    public record Export(String text, String fileName) { }
+
+    public static Export encodeExport(List<PoemItem> items) {
+        StringBuilder out = new StringBuilder();
+        int count = encodeRows(items, out);
+        String text = out.toString();
+        return new Export(text, "古诗库-" + count + '-' + sha1Prefix(text) + ".txt");
     }
-    public static List<PoemItem> decode(String text) {
-        List<PoemItem> out = new ArrayList<>();
-        if (text == null || text.isEmpty()) {
-            return out;
+
+    private static String sha1Prefix(String text) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-1").digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder prefix = new StringBuilder(7);
+            for (int i = 0; i < 7; i++) {
+                prefix.append(Character.forDigit((digest[i / 2] >> (i % 2 == 0 ? 4 : 0)) & 0xf, 16));
+            }
+            return prefix.toString();
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
         }
+    }
 
-        String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
-        for (String rawLine : normalized.split("\n")) {
-            String line = stripLeadingNumber(rawLine.trim());
-            if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) {
-                continue;
-            }
-            String[] parts = split(line);
-            String poemText = parts[0].trim();
-            if (poemText.isEmpty()) {
-                continue;
-            }
-            String author = parts.length > 1 ? parts[1].trim() : "";
-            String source = parts.length > 2 ? parts[2].trim() : "";
+    public static String singleLine(String text) {
+        return LINE_BREAK.matcher(text).replaceAll(" ");
+    }
 
-            source = stripBookMarks(source);
-            out.add(new PoemItem("", poemText, author, source, true));
+    public static String encode(List<PoemItem> items) {
+        StringBuilder out = new StringBuilder();
+        encodeRows(items, out);
+        return out.toString();
+    }
+
+    private static int encodeRows(List<PoemItem> items, StringBuilder out) {
+        int count = 0;
+        for (PoemItem poem : items) {
+            if (poem == null || poem.text.isBlank()) continue;
+            for (int i = 0; i < poem.text.length(); i++) {
+                char c = poem.text.charAt(i);
+                switch (c) {
+                    case '\\' -> out.append(ESCAPE).append("u005C");
+                    case '|' -> out.append(ESCAPE).append("u007C");
+                    case '｜' -> out.append(ESCAPE).append("uFF5C");
+                    case '\t' -> out.append(ESCAPE).append('t');
+                    case '\n' -> out.append(ESCAPE).append('n');
+                    case '\r' -> out.append(ESCAPE).append('r');
+                    case '\ufeff' -> out.append(ESCAPE).append("uFEFF");
+                    case '#' -> {
+                        if (i == 0 && poem.text.startsWith(OLD_HEADER)) out.append(ESCAPE).append("u0023");
+                        else out.append(c);
+                    }
+                    default -> out.append(c);
+                }
+            }
+            if (!poem.enabled) out.append(DISABLED);
+            out.append('\n');
+            count++;
+        }
+        return count;
+    }
+
+    public static List<PoemItem> decode(String text) {
+        return parse(text, false);
+    }
+
+    public static List<PoemItem> decodeBackup(String text) {
+        return parse(text, true);
+    }
+
+    public static List<PoemItem> decodeBatch(String text) {
+        return parse(text, true);
+    }
+
+    private static List<PoemItem> parse(String text, boolean strict) {
+        List<PoemItem> out = new ArrayList<>();
+        String source = text == null ? "" : text;
+        if (source.startsWith("\uFEFF")) source = source.substring(1);
+        try (BufferedReader input = new BufferedReader(new StringReader(source))) {
+            int number = 0;
+            for (String line; (line = input.readLine()) != null; ) {
+                number++;
+                if (number == 1 && line.startsWith(OLD_HEADER)) throw new FormatException(number, true);
+                if (!line.isBlank()) out.add(decodeRecord(line, number, strict));
+            }
+        } catch (IOException impossible) {
+            throw new IllegalStateException(impossible);
         }
         return out;
     }
-    private static String[] split(String line) {
-        String prepared = line.replace('｜', SEPARATOR).replace('\t', SEPARATOR);
-        int first = prepared.indexOf(SEPARATOR);
-        if (first < 0) {
-            return new String[]{prepared};
+
+    private static PoemItem decodeRecord(String line, int number, boolean strict) {
+        boolean enabled = !line.endsWith(DISABLED);
+        int end = line.length() - (enabled ? 0 : DISABLED.length());
+        StringBuilder text = new StringBuilder(end);
+        for (int i = 0; i < end; ) {
+            char c = line.charAt(i);
+            if (c == '\\' && i + 1 < end && line.charAt(i + 1) == '\\') {
+                int escapeStart = i + ESCAPE.length();
+                int size = escapeSize(line, escapeStart, end);
+                if (size > 0) {
+                    text.append(escapeChar(line, escapeStart, size));
+                    i = escapeStart + size;
+                    continue;
+                }
+            }
+            if (strict && (c == '\\' || c == '|' || c == '｜')) throw new FormatException(number, false);
+            text.append(c);
+            i++;
         }
-        int second = prepared.indexOf(SEPARATOR, first + 1);
-        if (second < 0) {
-            return new String[]{
-                    prepared.substring(0, first),
-                    prepared.substring(first + 1),
-            };
-        }
-        return new String[]{
-                prepared.substring(0, first),
-                prepared.substring(first + 1, second),
-                prepared.substring(second + 1),
+        String body = text.toString();
+        if (body.isBlank()) throw new FormatException(number, false);
+        return new PoemItem("", body, enabled);
+    }
+
+    private static int escapeSize(String line, int start, int end) {
+        if (start >= end) return 0;
+        char key = line.charAt(start);
+        if (key == 'n' || key == 'r' || key == 't') return 1;
+        if (key != 'u' || start + 5 > end) return 0;
+        return switch (line.substring(start + 1, start + 5)) {
+            case "005C", "007C", "FF5C", "0023", "FEFF" -> 5;
+            default -> 0;
         };
     }
 
-    private static String stripLeadingNumber(String line) {
-        int i = 0;
-        while (i < line.length() && Character.isDigit(line.charAt(i))) {
-            i++;
-        }
-        if (i == 0 || i >= line.length()) {
-            return line;
-        }
-        char c = line.charAt(i);
-        if (c == '.' || c == '、' || c == ')' || c == '．') {
-            return line.substring(i + 1).trim();
-        }
-        return line;
-    }
-    private static String stripBookMarks(String source) {
-        String s = source;
-        while (s.length() >= 2 && s.charAt(0) == '《' && s.charAt(s.length() - 1) == '》') {
-            s = s.substring(1, s.length() - 1).trim();
-        }
-        return s;
+    private static char escapeChar(String line, int start, int size) {
+        if (size == 5) return (char) Integer.parseInt(line, start + 1, start + 5, 16);
+        return switch (line.charAt(start)) {
+            case 'n' -> '\n';
+            case 'r' -> '\r';
+            default -> '\t';
+        };
     }
 
     public static int[] merge(List<PoemItem> target, List<PoemItem> source) {
+        Set<String> bodies = new HashSet<>();
+        Set<String> ids = PoemLibrary.idSet(target);
+        for (PoemItem poem : target) bodies.add(PoemLibrary.normalizedBody(poem.text));
         int added = 0;
         int skipped = 0;
-        if (target == null || source == null) {
-            return new int[]{0, 0};
-        }
-        for (PoemItem p : source) {
-            if (p == null || p.text.isEmpty()) {
+        for (PoemItem poem : source) {
+            if (!bodies.add(PoemLibrary.normalizedBody(poem.text))) {
+                skipped++;
                 continue;
             }
-            if (PoemLibrary.isDuplicate(target, p.text, p.author, p.source, null)) {
-                skipped++;
-            } else {
-                target.add(p);
-                added++;
-            }
+            target.add(PoemLibrary.withUniqueId(poem, ids));
+            added++;
         }
         return new int[]{added, skipped};
+    }
+
+    public static final class FormatException extends IllegalArgumentException {
+        public final int line;
+        public final boolean unsupportedVersion;
+
+        private FormatException(int line, boolean unsupportedVersion) {
+            super("Invalid poem text at line " + line);
+            this.line = line;
+            this.unsupportedVersion = unsupportedVersion;
+        }
     }
 }

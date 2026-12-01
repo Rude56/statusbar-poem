@@ -14,6 +14,12 @@ public final class FramePacer {
         return 1_000_000_000L / fpsForSpeed(speedPx);
     }
 
+    // Choreographer counts a delay from submission, not the timestamp of the vsync being handled.
+    // Round down and leave one millisecond to request the intended vsync instead of the following one.
+    static long callbackDelayMs(long deadlineNs, long postedAtNs) {
+        return Math.max(0L, (deadlineNs - postedAtNs) / 1_000_000L - 1L);
+    }
+
     public static int fpsForSpeed(int speedPx) {
         if (speedPx <= 0) {
             return MIN_FPS;

@@ -21,24 +21,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import io.github.rude56.poemstatus.AppState
 import io.github.rude56.poemstatus.R
 import io.github.rude56.poemstatus.ui.component.miuix.BackButton
-import io.github.rude56.poemstatus.ui.util.AppIconCache
+import io.github.rude56.poemstatus.ui.util.rememberAppIcon
 import io.github.rude56.poemstatus.ui.theme.LocalEnableBlur
 import io.github.rude56.poemstatus.ui.util.BlurredBar
 import io.github.rude56.poemstatus.ui.util.rememberBlurBackdrop
@@ -47,7 +40,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Checkbox
-import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.InputField
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
@@ -134,11 +126,28 @@ fun WhitelistMiuix(
                                     color = colorScheme.onSurfaceVariantSummary,
                                     modifier = Modifier.weight(1f),
                                 )
+                                if (state.query.isNotEmpty()) {
+                                    TextButton(
+                                        text = stringResource(R.string.whitelist_clear_search),
+                                        onClick = { actions.onQueryChange("") },
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
+                if (state.failed) {
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(stringResource(R.string.whitelist_load_failed), Modifier.weight(1f))
+                            TextButton(text = stringResource(R.string.whitelist_retry), onClick = actions.onRetry)
+                        }
+                    }
+                }
                 if (state.loading) {
                     item {
                         Row(
@@ -166,7 +175,7 @@ fun WhitelistMiuix(
                             modifier = Modifier.padding(start = 12.dp, top = 24.dp),
                         )
                     }
-                } else if (!state.hasApps) {
+                } else if (!state.hasApps && !state.failed) {
 
                     item {
                         Text(
@@ -178,7 +187,7 @@ fun WhitelistMiuix(
                     }
                 } else {
                     items(items = state.apps, key = { it.packageName }) { app ->
-                        val checked = app.packageName in state.selected
+                        val checked = app.key in state.selected
                         AppRow(
                             app = app,
                             checked = checked,
@@ -194,14 +203,8 @@ fun WhitelistMiuix(
 }
 
 @Composable
-private fun AppIcon(app: AppState.AppEntry, checked: Boolean) {
-    val context = LocalContext.current
-    val icon by produceState<ImageBitmap?>(
-        initialValue = AppIconCache.peek(app.packageName),
-        app.packageName,
-    ) {
-        value = AppIconCache.load(context, app.packageName)
-    }
+private fun AppIcon(app: WhitelistApp, checked: Boolean) {
+    val icon = rememberAppIcon(app.packageName)
     val loaded = icon
     if (loaded != null) {
         Image(
@@ -233,7 +236,7 @@ private fun AppIcon(app: AppState.AppEntry, checked: Boolean) {
 
 @Composable
 private fun AppRow(
-    app: AppState.AppEntry,
+    app: WhitelistApp,
     checked: Boolean,
     onToggle: (Boolean) -> Unit,
 ) {

@@ -33,17 +33,12 @@ fun SettingsScreen(bottomInnerPadding: Dp = 0.dp) {
         onOpenAppearance = dropUnlessResumed { navigator.push(Route.Appearance) },
         onOpenHoles = dropUnlessResumed { navigator.push(Route.Holes) },
         onOpenWhitelist = dropUnlessResumed { navigator.push(Route.Whitelist) },
-        onOpenAbout = dropUnlessResumed { navigator.push(Route.About) },
         onSetSpeed = viewModel::setSpeed,
         onSetClock = viewModel::setClock,
         onSetRandomOrder = viewModel::setRandomOrder,
-        onSetShowAuthor = viewModel::setShowAuthor,
-        onSetShowSource = viewModel::setShowSource,
         onSetBob = viewModel::setBob,
         onSetLandscapePause = viewModel::setLandscapePause,
         onSetLockscreenPause = viewModel::setLockscreenPause,
-        onSetDebugLog = viewModel::setDebugLog,
-        onExportLog = { },
     )
 
     when (LocalUiMode.current) {

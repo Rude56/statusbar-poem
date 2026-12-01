@@ -1,0 +1,24 @@
+name: Prepare Android build
+description: Install the JDK and the Android SDK used by the module.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '21'
+        cache: gradle
+    - name: Install Android SDK 37
+      shell: bash
+      run: |
+        sdk="$HOME/android-sdk"
+        mkdir -p "$sdk/cmdline-tools"
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/cmdtools.zip" https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
+        unzip -q "$RUNNER_TEMP/cmdtools.zip" -d "$sdk/cmdline-tools"
+        mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
+        manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+        set +o pipefail  # yes exits on SIGPIPE when sdkmanager has read all answers.
+        yes | "$manager" --sdk_root="$sdk" --licenses > /dev/null
+        set -o pipefail
+        "$manager" --sdk_root="$sdk" --install 'platforms;android-37.0' 'build-tools;37.0.0' 'platform-tools'
+        printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk" "$sdk" >> "$GITHUB_ENV"

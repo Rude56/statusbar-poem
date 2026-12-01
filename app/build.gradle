@@ -13,9 +13,9 @@ android {
         minSdk 33
         targetSdk 37
         // versionName 是给人看的发布日期；versionCode 是给系统比大小的序号，每发一版 +1。
-        // tag 为 <versionCode>-<versionName>，即 2-2026.11.23。
-        versionCode 2
-        versionName "2026.11.23"
+        // tag 为 <versionCode>-<versionName>，如 3-2026.11.27。
+        versionCode 3
+        versionName "2026.11.27"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -67,11 +67,14 @@ android {
     testOptions {
         unitTests {
             returnDefaultValues = false
+            all {
+                jvmArgs "-Djava.io.tmpdir=C:/Users/admin/Documents/deepseek-harness/default-workspace/.toolchain/tmp"
+            }
         }
     }
 
     lint {
-        abortOnError false
+        abortOnError true
     }
 }
 

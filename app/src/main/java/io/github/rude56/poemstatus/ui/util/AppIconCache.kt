@@ -3,56 +3,44 @@ package io.github.rude56.poemstatus.ui.util
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.drawable.BitmapDrawable
-import android.graphics.drawable.Drawable
+import android.content.pm.PackageManager
 import android.util.LruCache
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-object AppIconCache {
+private object AppIconCache {
     private const val ICON_SIZE_PX = 128
-    private const val MAX_ENTRIES = 128
-    private val cache = object : LruCache<String, ImageBitmap>(MAX_ENTRIES) {
-        override fun sizeOf(key: String, value: ImageBitmap): Int = 1
-    }
-    private val missing = HashSet<String>()
+    private val cache = LruCache<String, ImageBitmap>(96)
 
-    suspend fun load(context: Context, packageName: String): ImageBitmap? {
-        cache.get(packageName)?.let { return it }
-        if (packageName in missing) return null
-
-        val icon = withContext(Dispatchers.IO) {
-            runCatching { readIcon(context, packageName) }.getOrNull()
-        }
-        if (icon == null) {
-
-            missing.add(packageName)
-            return null
-        }
-        cache.put(packageName, icon)
-        return icon
-    }
     fun peek(packageName: String): ImageBitmap? = cache.get(packageName)
-    private fun readIcon(context: Context, packageName: String): ImageBitmap? {
-        val drawable: Drawable = context.packageManager.getApplicationIcon(packageName)
-        return drawable.toSquareBitmap(ICON_SIZE_PX)?.asImageBitmap()
-    }
 
-    private fun Drawable.toSquareBitmap(sizePx: Int): Bitmap? {
-        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        setBounds(0, 0, sizePx, sizePx)
-        draw(canvas)
-        return bitmap
+    suspend fun load(context: Context, packageName: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        peek(packageName)?.let { return@withContext it }
+        try {
+            val drawable = context.packageManager.getApplicationIcon(packageName)
+            val bitmap = Bitmap.createBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888)
+            drawable.setBounds(0, 0, ICON_SIZE_PX, ICON_SIZE_PX)
+            drawable.draw(Canvas(bitmap))
+            bitmap.asImageBitmap().also { cache.put(packageName, it) }
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        } catch (_: RuntimeException) {
+            null
+        }
     }
+}
 
-    fun clear() {
-        cache.evictAll()
-        missing.clear()
+@Composable
+internal fun rememberAppIcon(packageName: String): ImageBitmap? {
+    val context = LocalContext.current.applicationContext
+    val icon by produceState(AppIconCache.peek(packageName), packageName, context) {
+        if (value == null) value = AppIconCache.load(context, packageName)
     }
-
-    @Suppress("unused")
-    private fun Drawable.isBitmapDrawable(): Boolean = this is BitmapDrawable
+    return icon
 }

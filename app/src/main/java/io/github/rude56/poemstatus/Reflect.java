@@ -2,6 +2,9 @@ package io.github.rude56.poemstatus;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 final class Reflect {
     private Reflect() {
@@ -76,10 +79,6 @@ final class Reflect {
         return false;
     }
 
-    static Method findNoArgMethod(Class<?> cls, String name) {
-        return findMethod(cls, name);
-    }
-
     static Method findMethodLoose(Class<?> cls, String name, int paramCount, boolean firstIsArray) {
         if (cls == null || name == null) {
             return null;
@@ -97,43 +96,52 @@ final class Reflect {
         return null;
     }
 
-    static Object getField(Object target, String name) {
-        if (target == null || name == null) {
-            return null;
-        }
-        Class<?> c = target.getClass();
-        while (c != null) {
+    // Resolve the common type once. OEM subclasses (including missing members) also get one lookup per type.
+    static <T> Function<Object, T> byReceiver(Class<?> base, Function<Class<?>, T> find) {
+        T common = find.apply(base);
+        var others = new ConcurrentHashMap<Class<?>, Optional<T>>();
+        Function<Class<?>, Optional<T>> lookup = type -> Optional.ofNullable(find.apply(type));
+        return receiver -> receiver.getClass() == base ? common
+                : others.computeIfAbsent(receiver.getClass(), lookup).orElse(null);
+    }
+
+    static Method noArgMethod(Class<?> type, String name) {
+        for (Class<?> c = type; c != null; c = c.getSuperclass()) {
             try {
-                Field f = c.getDeclaredField(name);
-                f.setAccessible(true);
-                return f.get(target);
-            } catch (NoSuchFieldException ignored) {
-                c = c.getSuperclass();
-            } catch (Throwable ignored) {
+                Method method = c.getDeclaredMethod(name);
+                method.setAccessible(true);
+                return method;
+            } catch (NoSuchMethodException ignored) {
+                // Try the superclass.
+            } catch (RuntimeException ignored) {
                 return null;
             }
         }
         return null;
     }
 
-    static Object call(Object target, String name) {
-        if (target == null || name == null) {
-            return null;
-        }
-        Class<?> c = target.getClass();
-        while (c != null) {
-            for (Method m : c.getDeclaredMethods()) {
-                if (name.equals(m.getName()) && m.getParameterCount() == 0) {
-                    try {
-                        m.setAccessible(true);
-                        return m.invoke(target);
-                    } catch (Throwable ignored) {
-                        return null;
-                    }
-                }
+    static Field findField(Class<?> type, String name) {
+        for (Class<?> c = type; c != null; c = c.getSuperclass()) {
+            try {
+                Field field = c.getDeclaredField(name);
+                field.setAccessible(true);
+                return field;
+            } catch (NoSuchFieldException ignored) {
+                // An OEM implementation may inherit the field.
+            } catch (RuntimeException ignored) {
+                return null;
             }
-            c = c.getSuperclass();
         }
         return null;
+    }
+
+    static Object getField(Object target, String name) {
+        if (target == null || name == null) return null;
+        Field field = findField(target.getClass(), name);
+        try {
+            return field == null ? null : field.get(target);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return null;
+        }
     }
 }

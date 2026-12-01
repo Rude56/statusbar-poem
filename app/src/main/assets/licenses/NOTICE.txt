@@ -1,0 +1,19 @@
+UI source notices — Status Bar Poem
+
+This application includes modified UI source corresponding to KernelSU-Style-UI-Kit
+(chenaizhang and contributors), including floating navigation and drag animation.
+Reference revision: 7467e9781bb365a8dbbe3c5cfabde7271496d350.
+https://github.com/chenaizhang/KernelSU-Style-UI-Kit
+Upstream repository license: GNU General Public License v3.0 (included here).
+
+The floating bar is adapted from the compose-miuix-ui IosLiquidGlassNavigationBar
+example. The liquid lens, combined backdrop and inner shadow are adapted from
+Kyant0/AndroidLiquidGlass (Copyright 2025 Kyant) via the miuix example.
+https://github.com/compose-miuix-ui/miuix
+https://github.com/Kyant0/AndroidLiquidGlass
+Their Apache License 2.0 texts are included as published by each upstream.
+
+Local adaptations for Status Bar Poem include navigation, colors, shared glass
+surfaces and the library add button. The project as a whole is licensed under GNU GPL v3.0.
+Third-party source remains subject to the notices and licenses stated above;
+those notices and license texts are retained.

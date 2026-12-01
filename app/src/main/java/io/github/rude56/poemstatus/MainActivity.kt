@@ -22,6 +22,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -42,6 +43,7 @@ import androidx.navigationevent.compose.rememberNavigationEventState
 import io.github.rude56.poemstatus.HoleRects
 import io.github.rude56.poemstatus.ui.HoleDraftHolder
 import io.github.rude56.poemstatus.ui.HoleFrameOverlay
+import io.github.rude56.poemstatus.data.repository.SettingsRepositoryImpl
 import io.github.rude56.poemstatus.ui.LocalUiMode
 import io.github.rude56.poemstatus.ui.UiMode
 import io.github.rude56.poemstatus.ui.component.bottombar.BottomBar
@@ -53,6 +55,7 @@ import io.github.rude56.poemstatus.ui.component.bottombar.rememberMainPagerState
 import io.github.rude56.poemstatus.ui.component.bottombar.useNavigationRail
 import io.github.rude56.poemstatus.ui.navigation3.LocalNavigator
 import io.github.rude56.poemstatus.ui.navigation3.Navigator
+import io.github.rude56.poemstatus.ui.navigation3.PredictiveBackPreference
 import io.github.rude56.poemstatus.ui.navigation3.Route
 import io.github.rude56.poemstatus.ui.navigation3.rememberNavigator
 import io.github.rude56.poemstatus.ui.screen.about.AboutScreen
@@ -83,8 +86,14 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SettingsRepositoryImpl.initialize(
+            getSharedPreferences("settings", MODE_PRIVATE),
+            ConfigStore.usesNewInstallDefaults(this),
+        )
         applyWindowBackground()
         setContent {
+            androidx.compose.runtime.LaunchedEffect(Unit) { AppState.initialize(applicationContext) }
+            if (!AppState.bootstrapped.value) return@setContent
             val viewModel = viewModel<UiPrefsViewModel>()
             val prefs by viewModel.state.collectAsStateWithLifecycle()
             val uiMode = prefs.uiMode
@@ -173,20 +182,17 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    when (uiMode) {
-                        UiMode.Material -> androidx.compose.material3.Scaffold { navDisplay() }
-                        UiMode.Miuix -> Scaffold { navDisplay() }
+                    PredictiveBackPreference(enabled = prefs.enablePredictiveBack) {
+                        when (uiMode) {
+                            UiMode.Material -> Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { navDisplay() }
+                            UiMode.Miuix -> Scaffold { navDisplay() }
+                        }
                     }
                 }
             }
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-
-        AppState.reload(this)
-    }
 }
 
 @Composable
@@ -252,7 +258,7 @@ fun MainScreen() {
             val navBarBottomPadding = WindowInsets.systemBars.asPaddingValues().calculateBottomPadding()
 
             when (uiMode) {
-                UiMode.Material -> androidx.compose.material3.Scaffold {
+                UiMode.Material -> Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Row {
                         SideRail()
                         Box(

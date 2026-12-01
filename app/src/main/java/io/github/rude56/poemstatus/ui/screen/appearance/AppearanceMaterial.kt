@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Brightness1
 import androidx.compose.material.icons.filled.Brightness3
 import androidx.compose.material.icons.filled.Brightness4
@@ -90,6 +91,7 @@ import io.github.rude56.poemstatus.R
 import io.github.rude56.poemstatus.ui.UiMode
 import io.github.rude56.poemstatus.ui.component.material.SegmentedColumn
 import io.github.rude56.poemstatus.ui.component.material.SegmentedDropdownItem
+import io.github.rude56.poemstatus.ui.component.material.SegmentedListItem
 import io.github.rude56.poemstatus.ui.component.material.SegmentedSwitchItem
 import io.github.rude56.poemstatus.ui.component.material.TonalCard
 import io.github.rude56.poemstatus.ui.component.material.TopBarBackButton
@@ -300,6 +302,18 @@ fun AppearanceMaterial(
                                 summary = stringResource(R.string.settings_enable_swipe_dismiss_summary),
                                 checked = state.enableSwipeDismiss,
                                 onCheckedChange = actions.onSetEnableSwipeDismiss,
+                            )
+                        },
+                        {
+                            SegmentedListItem(
+                                onClick = actions.onEditPageScale,
+                                headlineContent = { Text(stringResource(R.string.settings_page_scale)) },
+                                trailingContent = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(stringResource(R.string.settings_scale_percent, state.pageScalePercent))
+                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                                    }
+                                },
                             )
                         },
                     ),

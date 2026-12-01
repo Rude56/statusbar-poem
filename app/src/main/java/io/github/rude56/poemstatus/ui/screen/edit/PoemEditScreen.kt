@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import io.github.rude56.poemstatus.AppState
 import io.github.rude56.poemstatus.PoemLibrary
+import io.github.rude56.poemstatus.PoemTextCodec
 import io.github.rude56.poemstatus.R
 import io.github.rude56.poemstatus.ui.LocalUiMode
 import io.github.rude56.poemstatus.ui.UiMode
@@ -29,9 +30,7 @@ fun PoemEditScreen(poemId: String?) {
     val confirmDialog = rememberConfirmDialog()
     val initial = remember(poemId) { poems.firstOrNull { it.id == poemId } }
 
-    var text by remember { mutableStateOf(initial?.text ?: "") }
-    var author by remember { mutableStateOf(initial?.author ?: "") }
-    var source by remember { mutableStateOf(initial?.source ?: "") }
+    var text by remember { mutableStateOf(PoemTextCodec.singleLine(initial?.text.orEmpty())) }
     var error by remember { mutableStateOf<String?>(null) }
 
     val duplicateMsg = stringResource(R.string.duplicate_poem)
@@ -42,16 +41,16 @@ fun PoemEditScreen(poemId: String?) {
     val deletedMsg = stringResource(R.string.deleted_one)
 
     fun save() {
-        val t = text.trim()
+        val t = PoemTextCodec.singleLine(text).trim()
         if (t.isEmpty()) {
             error = emptyMsg
             return
         }
         val list = poems.toMutableList()
         val ok = if (initial == null) {
-            PoemLibrary.add(list, t, author, source) != null
+            PoemLibrary.add(list, t) != null
         } else {
-            PoemLibrary.edit(list, initial.id, t, author, source)
+            PoemLibrary.edit(list, initial.id, t)
         }
         if (!ok) {
             error = duplicateMsg
@@ -72,7 +71,7 @@ fun PoemEditScreen(poemId: String?) {
                 dismiss = cancelLabel,
             )
             if (result == ConfirmResult.Confirmed) {
-                AppState.persistPoems(context, poems.filterNot { it.id == initial.id })
+                AppState.persistPoems(context, AppState.poems.value.filterNot { it.id == initial.id }).join()
                 onDone()
                 ToastHolder.show(deletedMsg)
             }
@@ -81,18 +80,14 @@ fun PoemEditScreen(poemId: String?) {
 
     val state = PoemEditUiState(
         text = text,
-        author = author,
-        source = source,
         error = error,
         isNew = initial == null,
     )
     val actions = PoemEditActions(
         onTextChange = {
-            text = it
+            text = PoemTextCodec.singleLine(it)
             error = null
         },
-        onAuthorChange = { author = it },
-        onSourceChange = { source = it },
         onCancel = onDone,
         onSave = { save() },
         onDelete = { delete() },

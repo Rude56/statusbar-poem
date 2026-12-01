@@ -38,6 +38,7 @@ class UiPrefsViewModel(
         enableBlur = prefs.getBoolean("enable_blur", true),
         enableFloatingBottomBar = prefs.getBoolean("enable_floating_bottom_bar", true),
         enableFloatingBottomBarBlur = prefs.getBoolean("enable_floating_bottom_bar_blur", true),
+        enablePredictiveBack = prefs.getBoolean("enable_predictive_back", true),
         enableSwipeDismiss = prefs.getBoolean("enable_swipe_dismiss", true),
         pageScale = prefs.getFloat("page_scale", 1.0f),
     )
@@ -53,6 +54,7 @@ class UiPrefsViewModel(
             "enable_blur",
             "enable_floating_bottom_bar",
             "enable_floating_bottom_bar_blur",
+            "enable_predictive_back",
             "enable_swipe_dismiss",
             "page_scale",
         )

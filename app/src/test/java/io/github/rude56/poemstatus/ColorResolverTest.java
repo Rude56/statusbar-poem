@@ -12,68 +12,122 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class ColorResolverTest {
-    @Test
-    public void systemTintWinsOverEverything() {
+    private static final int WHITE = ColorResolver.DEFAULT_LIGHT_TEXT, BLACK = ColorResolver.DEFAULT_DARK_TEXT;
+    private static final int DARK_ICONS = TintState.APPEARANCE_LIGHT_STATUS_BARS;
 
-        ColorResolver.Result r = ColorResolver.resolve(0xFFFFFFFF, 0xFF333333, false, 0xFF202020);
-        assertEquals(ColorResolver.Source.TINT, r.source);
-        assertEquals(0xFFFFFFFF, r.color);
-        assertFalse(r.lightBackground);
-
-        ColorResolver.Result dark = ColorResolver.resolve(0xFF000000, 0xFFFFFFFF, false, 0);
-        assertEquals(ColorResolver.Source.TINT, dark.source);
-        assertEquals(0xFF000000, dark.color);
-        assertTrue(dark.lightBackground);
+    private static ColorResolver.Result fallback(int clock, Boolean appearance, int text) {
+        return ColorResolver.resolveFallback(() -> clock, () -> appearance, () -> text);
     }
 
     @Test
-    public void clockColorUsedWhenTintMissing() {
-        ColorResolver.Result r = ColorResolver.resolve(0, 0xFF333333, null, 0);
-        assertEquals(ColorResolver.Source.CLOCK, r.source);
-        assertEquals(0xFF333333, r.color);
-        assertTrue("深色字说明是浅背景", r.lightBackground);
+    public void resolutionOnlyReadsFallbacksUntilAUsableColorIsFound() {
+        var clock = ColorResolver.resolveFallback(() -> 0xff332211,
+                () -> { throw new AssertionError("Window must not be read"); },
+                () -> { throw new AssertionError("View text must not be read"); });
+        assertEquals(ColorResolver.Source.CLOCK, clock.source);
+        var appearance = ColorResolver.resolveFallback(() -> 0, () -> true,
+                () -> { throw new AssertionError("View text must not be read"); });
+        assertEquals(ColorResolver.Source.APPEARANCE, appearance.source);
+        assertEquals(BLACK, appearance.color);
     }
 
     @Test
-    public void appearanceUsedWhenNoColorAvailable() {
-        ColorResolver.Result dark = ColorResolver.resolve(0, 0, false, 0);
-        assertEquals(ColorResolver.Source.APPEARANCE, dark.source);
-        assertEquals(ColorResolver.DEFAULT_LIGHT_TEXT, dark.color);
-        assertFalse(dark.lightBackground);
-
-        ColorResolver.Result light = ColorResolver.resolve(0, 0, true, 0);
-        assertEquals(ColorResolver.Source.APPEARANCE, light.source);
-        assertEquals(ColorResolver.DEFAULT_DARK_TEXT, light.color);
-        assertTrue(light.lightBackground);
+    public void tintOnlyBurstUsesLatestActualShadeOnNextDraw() {
+        TintState tint = new TintState();
+        tint.set(0x00ffffff);
+        assertFalse(tint.hasSignal());
+        assertEquals(0xff224466, tint.colorForDraw(0xff224466));
+        for (int shade = 1; shade < 255; shade++) tint.set(BLACK | shade * 0x010101);
+        tint.set(0xffaaccee);
+        assertTrue(tint.hasSignal());
+        assertNull(tint.drawnSource()); // Pushes neither draw nor enqueue intermediate shades.
+        assertEquals(0xffaaccee, tint.colorForDraw(BLACK));
+        assertEquals(ColorResolver.Source.TINT, tint.drawnSource());
+        tint.set(0x00ffffff);
+        assertEquals(0xffaaccee, tint.colorForDraw(BLACK));
     }
 
     @Test
-    public void moduleTextUsedWhenClockAndAppearanceMissing() {
-        ColorResolver.Result r = ColorResolver.resolve(0, 0, null, 0xFF202020);
-        assertEquals(ColorResolver.Source.MODULE_TEXT, r.source);
-        assertEquals(0xFF202020, r.color);
+    public void appearanceSupersedesOldTintAndStaleClockInBothDirections() {
+        TintState tint = new TintState();
+        tint.set(WHITE);
+        assertEquals(WHITE, tint.colorForDraw(BLACK));
+        tint.setAppearance(DARK_ICONS);
+        assertEquals(BLACK, tint.colorForDraw(WHITE));
+        assertEquals(ColorResolver.Source.APPEARANCE, tint.drawnSource());
+        tint.set(BLACK);
+        assertEquals(BLACK, tint.colorForDraw(WHITE));
+        assertEquals(ColorResolver.Source.TINT, tint.drawnSource());
+        tint.setAppearance(0);
+        assertEquals(WHITE, tint.colorForDraw(BLACK));
     }
 
     @Test
-    public void defaultIsLightText() {
-        ColorResolver.Result r = ColorResolver.resolve(0, 0, null, 0);
-        assertEquals(ColorResolver.Source.DEFAULT, r.source);
-        assertEquals(ColorResolver.DEFAULT_LIGHT_TEXT, r.color);
+    public void lateAnimatedShadesDoNotFlashAfterAppearanceWasAlreadyDrawn() {
+        TintState tint = new TintState();
+        tint.setAppearance(DARK_ICONS);
+        assertEquals(BLACK, tint.colorForDraw(WHITE));
+        for (int shade : new int[]{0xffeeeeee, 0xff777777, 0xff666666, 0xff444444, 0xff213344}) {
+            tint.set(shade);
+            assertEquals(BLACK, tint.colorForDraw(WHITE));
+        }
+        assertEquals(0xff213344, tint.colorForDraw(WHITE)); // Native custom endpoint, not forced black.
+        assertEquals(ColorResolver.Source.TINT, tint.drawnSource());
     }
 
     @Test
-    public void tintFlipsWithAppBackground() {
+    public void rapidReversalAndResumeUseOnlyLatestSignals() {
+        TintState tint = new TintState();
+        tint.setAppearance(0);
+        tint.setAppearance(DARK_ICONS);
+        tint.setAppearance(0);
+        assertEquals(WHITE, tint.colorForDraw(BLACK));
+        tint.setAppearance(DARK_ICONS);
+        tint.set(0xff112244);
+        tint.beginDrawing(); // While off, arrivals had no draw side effects.
+        assertEquals(0xff112244, tint.colorForDraw(WHITE));
+        tint.setAppearance(0);
+        assertEquals(WHITE, tint.colorForDraw(BLACK));
+        tint.set(0xffdddddd);
+        assertEquals(WHITE, tint.colorForDraw(BLACK));
+        tint.setAppearance(DARK_ICONS); // Discard a pending light candidate.
+        assertEquals(BLACK, tint.colorForDraw(WHITE));
+        tint.set(BLACK);
+        assertEquals(BLACK, tint.colorForDraw(WHITE));
+        assertEquals(ColorResolver.Source.TINT, tint.drawnSource());
+    }
 
-        int darkApp = ColorResolver.resolve(0xFFFFFFFF, 0, false, 0).color;
-        int lightApp = ColorResolver.resolve(0xFF000000, 0, true, 0).color;
-        assertEquals(ColorResolver.DEFAULT_LIGHT_TEXT, darkApp);
-        assertEquals(ColorResolver.DEFAULT_DARK_TEXT, lightApp);
-        assertTrue("两者必须相反", darkApp != lightApp);
+    @Test
+    public void localFallbackStillUsesClockWindowOrTextWithoutHooks() {
+        assertEquals(0xff333333, fallback(0xff333333, null, 0).color);
+        assertEquals(WHITE, fallback(0, false, 0).color);
+        assertEquals(BLACK, fallback(0, true, 0).color);
+        assertEquals(ColorResolver.Source.MODULE_TEXT, fallback(0, null, 0xff202020).source);
+        assertEquals(0xff202020, fallback(0, null, 0xff202020).color);
+        assertEquals(ColorResolver.Source.DEFAULT, fallback(0, null, 0).source);
+        assertEquals(WHITE, fallback(0, null, 0).color);
+    }
+
+    @Test
+    public void appearanceReaderCachesInheritedPrivateAndMissingOemMembers() throws Exception {
+        class Region { private int getAppearance() { return DARK_ICONS; } }
+        class VendorRegion extends Region {}
+        int[] lookups = {0};
+        var readers = Reflect.byReceiver(Object.class, type -> {
+            lookups[0]++;
+            return Reflect.noArgMethod(type, "getAppearance");
+        });
+        VendorRegion region = new VendorRegion();
+        assertEquals(DARK_ICONS, readers.apply(region).invoke(region));
+        assertEquals(readers.apply(region), readers.apply(new VendorRegion()));
+        assertNull(readers.apply("missing"));
+        assertNull(readers.apply("still missing"));
+        assertEquals(3, lookups[0]); // Base, concrete region, unsupported type.
     }
 
     @Test
     public void diagnosticFormat() {
-        String d = ColorResolver.resolve(0xFFFFFFFF, 0, false, 0).diagnostic();
+        String d = new ColorResolver.Result(WHITE, ColorResolver.Source.TINT, false).diagnostic();
         assertTrue(d.startsWith("POEM-COLOR src=tint"));
         assertTrue(d.contains("bg=dark"));
         assertTrue(d.contains("light=false"));

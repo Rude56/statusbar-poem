@@ -11,38 +11,20 @@ import java.util.List;
 public final class PoemItem {
     public final String id;
     public final String text;
-    public final String author;
-    public final String source;
+
     public final boolean enabled;
 
     public final int charCount;
 
-    public PoemItem(String id, String text, String author, String source, boolean enabled) {
+    public PoemItem(String id, String text, boolean enabled) {
         this.text = text == null ? "" : text.trim();
-        this.author = author == null ? "" : author.trim();
-        this.source = source == null ? "" : source.trim();
-        this.id = (id == null || id.isEmpty()) ? stableId(this.text, this.author, this.source) : id;
+        this.id = (id == null || id.isEmpty()) ? stableId(this.text) : id;
         this.enabled = enabled;
         this.charCount = this.text.codePointCount(0, this.text.length());
     }
 
     public PoemItem withEnabled(boolean value) {
-        return new PoemItem(id, text, author, source, value);
-    }
-
-    public String displayText(boolean showAuthor, boolean showSource) {
-        if (!showAuthor && !showSource) {
-            return text;
-        }
-        StringBuilder out = new StringBuilder(text.length() + 24);
-        out.append(text);
-        if (showAuthor && !author.isEmpty()) {
-            out.append(" —— ").append(author);
-        }
-        if (showSource && !source.isEmpty()) {
-            out.append("《").append(source).append('》');
-        }
-        return out.toString();
+        return new PoemItem(id, text, value);
     }
 
     public JSONObject toJson() {
@@ -50,8 +32,6 @@ public final class PoemItem {
         try {
             o.put("id", id);
             o.put("text", text);
-            o.put("author", author);
-            o.put("source", source);
             o.put("enabled", enabled);
         } catch (Throwable ignored) {
 
@@ -70,50 +50,39 @@ public final class PoemItem {
         return new PoemItem(
                 o.optString("id", ""),
                 text,
-                o.optString("author", ""),
-                o.optString("source", ""),
                 o.optBoolean("enabled", true));
     }
 
-    public static List<PoemItem> listFromJson(String json) {
-        List<PoemItem> out = new ArrayList<>();
-        if (json == null || json.trim().isEmpty()) {
-            return out;
-        }
-        try {
-            JSONArray arr = new JSONArray(json);
-            for (int i = 0; i < arr.length(); i++) {
-                PoemItem p = fromJson(arr.optJSONObject(i));
-                if (p != null) {
-                    out.add(p);
-                }
+    public static String listToJson(List<PoemItem> items) {
+        JSONArray out = new JSONArray();
+        if (items != null) {
+            for (PoemItem poem : items) {
+                if (poem != null && !poem.text.isEmpty()) out.put(poem.toJson());
             }
-        } catch (Throwable ignored) {
+        }
+        return out.toString();
+    }
 
+    public static List<PoemItem> listFromJson(String json) {
+        if (json == null || json.isBlank()) return new ArrayList<>();
+        try {
+            return listFromArray(new JSONArray(json));
+        } catch (org.json.JSONException ignored) {
+            return new ArrayList<>();
+        }
+    }
+
+    static List<PoemItem> listFromArray(JSONArray arr) {
+        List<PoemItem> out = new ArrayList<>(arr.length());
+        for (int i = 0; i < arr.length(); i++) {
+            PoemItem poem = fromJson(arr.optJSONObject(i));
+            if (poem != null) out.add(poem);
         }
         return out;
     }
 
-    public static String listToJson(List<PoemItem> items) {
-        JSONArray arr = new JSONArray();
-        try {
-            if (items != null) {
-                for (PoemItem p : items) {
-                    if (p != null && !p.text.isEmpty()) {
-                        arr.put(p.toJson());
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-
-        }
-        return arr.toString();
-    }
-
-    public static String stableId(String text, String author, String source) {
-        String raw = (text == null ? "" : text.trim()) + "\u0000"
-                + (author == null ? "" : author.trim()) + "\u0000"
-                + (source == null ? "" : source.trim());
+    public static String stableId(String text) {
+        String raw = text == null ? "" : text.trim();
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] digest = md.digest(raw.getBytes(StandardCharsets.UTF_8));

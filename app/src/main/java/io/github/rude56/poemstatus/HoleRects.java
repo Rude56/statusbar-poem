@@ -1,6 +1,7 @@
 package io.github.rude56.poemstatus;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -81,6 +82,9 @@ public final class HoleRects {
         if (raw == null || raw.trim().isEmpty()) {
             return out;
         }
+        if (raw.trim().startsWith("[")) {
+            return parseStoredJson(raw);
+        }
         for (String part : raw.split(",")) {
             String p = part.trim();
             if (p.isEmpty()) {
@@ -113,6 +117,24 @@ public final class HoleRects {
             if (out.size() >= MAX_HOLES) {
                 break;
             }
+        }
+        out.sort((a, b) -> Integer.compare(a.left, b.left));
+        return assignSlots(sanitize(out));
+    }
+
+    private static List<Hole> parseStoredJson(String raw) {
+        List<Hole> out = new ArrayList<>();
+        try {
+            JSONArray entries = new JSONArray(raw);
+            for (int i = 0; i < entries.length() && out.size() < MAX_HOLES; i++) {
+                JSONObject o = entries.optJSONObject(i);
+                if (o == null) continue;
+                Hole hole = new Hole(Math.max(0, o.optInt("l")), Math.max(0, o.optInt("r")),
+                        parseMode(o.optString("m")), o.optInt("s", -1), o.optBoolean("enabled", true));
+                if (hole.valid()) out.add(hole);
+            }
+        } catch (JSONException ignored) {
+            return List.of();
         }
         out.sort((a, b) -> Integer.compare(a.left, b.left));
         return assignSlots(sanitize(out));
@@ -262,31 +284,6 @@ public final class HoleRects {
                     .append(':').append(h.enabled ? "1" : "0");
         }
         return sb.toString();
-    }
-
-    public static List<Hole> fromJson(String json) {
-        List<Hole> out = new ArrayList<>();
-        if (json == null || json.trim().isEmpty()) {
-            return out;
-        }
-        try {
-            JSONArray arr = new JSONArray(json);
-            for (int i = 0; i < arr.length() && out.size() < MAX_HOLES; i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) {
-                    continue;
-                }
-                Hole h = new Hole(o.optInt("l", 0), o.optInt("r", 0),
-                        parseMode(o.optString("m", MODE_WORMHOLE)), o.optInt("s", -1));
-                if (h.valid()) {
-                    out.add(h);
-                }
-            }
-        } catch (Throwable ignored) {
-
-        }
-        out.sort((a, b) -> Integer.compare(a.left, b.left));
-        return assignSlots(sanitize(out));
     }
 
     public static int[] findFreeSpot(List<Hole> holes, int screenW, int wantWidth) {

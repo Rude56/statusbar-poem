@@ -1,6 +1,8 @@
 package io.github.rude56.poemstatus;
 
 import java.util.Locale;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 
 public final class ColorResolver {
     public static final int DEFAULT_LIGHT_TEXT = 0xFFFFFFFF;
@@ -28,22 +30,20 @@ public final class ColorResolver {
     private ColorResolver() {
     }
 
-    public static Result resolve(int iconTint, int clockTextColor,
-                                 Boolean lightStatusBars, int moduleTextColor) {
-
-        if (isUsableTextColor(iconTint)) {
-            return new Result(iconTint, Source.TINT, isLightBackgroundFor(iconTint));
-        }
-
+    static Result resolveFallback(IntSupplier readClock, Supplier<Boolean> readAppearance,
+                                  IntSupplier readModule) {
+        int clockTextColor = readClock.getAsInt();
         if (isUsableTextColor(clockTextColor)) {
             return new Result(clockTextColor, Source.CLOCK, isLightBackgroundFor(clockTextColor));
         }
 
+        Boolean lightStatusBars = readAppearance.get();
         if (lightStatusBars != null) {
             boolean light = lightStatusBars;
             return new Result(light ? DEFAULT_DARK_TEXT : DEFAULT_LIGHT_TEXT,
                     Source.APPEARANCE, light);
         }
+        int moduleTextColor = readModule.getAsInt();
         if (isUsableTextColor(moduleTextColor)) {
             return new Result(moduleTextColor, Source.MODULE_TEXT,
                     isLightBackgroundFor(moduleTextColor));

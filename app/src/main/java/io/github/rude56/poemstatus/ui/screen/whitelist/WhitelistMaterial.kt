@@ -2,7 +2,6 @@ package io.github.rude56.poemstatus.ui.screen.whitelist
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,34 +16,32 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LargeFlexibleTopAppBar
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
-import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.rude56.poemstatus.R
-import io.github.rude56.poemstatus.ui.util.AppIconCache
+import io.github.rude56.poemstatus.ui.util.rememberAppIcon
+import io.github.rude56.poemstatus.ui.component.material.SegmentedItem
+import io.github.rude56.poemstatus.ui.component.material.SegmentedListItem
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import io.github.rude56.poemstatus.ui.component.material.SegmentedTextField
 import io.github.rude56.poemstatus.ui.component.material.TopBarBackButton
 
@@ -83,6 +80,9 @@ fun WhitelistMaterial(
                 onValueChange = actions.onQueryChange,
                 singleLine = true,
                 placeholder = { Text(stringResource(R.string.whitelist_search)) },
+                trailingContent = if (state.query.isEmpty()) null else {
+                    { TextButton(onClick = { actions.onQueryChange("") }) { Text(stringResource(R.string.whitelist_clear_search)) } }
+                },
             )
 
             Row(
@@ -113,6 +113,17 @@ fun WhitelistMaterial(
                     CircularProgressIndicator()
                 }
                 return@Column
+            }
+
+            if (state.failed) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(stringResource(R.string.whitelist_load_failed), Modifier.weight(1f))
+                    TextButton(onClick = actions.onRetry) { Text(stringResource(R.string.whitelist_retry)) }
+                }
+                if (!state.hasApps) return@Column
             }
 
             if (state.noMatch) {
@@ -158,14 +169,15 @@ fun WhitelistMaterial(
                 ),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                items(items = state.apps, key = { it.packageName }) { app ->
-                    val checked = app.packageName in state.selected
-                    AppRow(
-                        label = app.label,
-                        pkg = app.packageName,
-                        checked = checked,
-                        onToggle = { actions.onToggle(app.packageName, it) },
-                    )
+                itemsIndexed(items = state.apps, key = { _, app -> app.packageName }) { index, app ->
+                    SegmentedItem(index = index, count = state.apps.size) {
+                        AppRow(
+                            label = app.label,
+                            pkg = app.packageName,
+                            checked = app.key in state.selected,
+                            onToggle = { actions.onToggle(app.packageName, it) },
+                        )
+                    }
                 }
             }
         }
@@ -179,18 +191,11 @@ private fun AppRow(
     checked: Boolean,
     onToggle: (Boolean) -> Unit,
 ) {
-    val context = LocalContext.current
-
-    val icon by produceState<ImageBitmap?>(initialValue = AppIconCache.peek(pkg), pkg) {
-        value = AppIconCache.load(context, pkg)
-    }
-    ListItem(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onToggle(!checked) },
-        colors = ListItemDefaults.colors(
-            containerColor = MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp),
-        ),
+    val icon = rememberAppIcon(pkg)
+    SegmentedListItem(
+        modifier = Modifier.fillMaxWidth().semantics { role = Role.Checkbox },
+        checked = checked,
+        onCheckedChange = onToggle,
         leadingContent = {
             val loaded = icon
             if (loaded != null) {
@@ -232,7 +237,7 @@ private fun AppRow(
 
             Checkbox(
                 checked = checked,
-                onCheckedChange = onToggle,
+                onCheckedChange = null,
             )
         },
     )

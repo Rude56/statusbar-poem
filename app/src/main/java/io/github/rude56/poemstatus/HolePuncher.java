@@ -11,10 +11,7 @@ final class HolePuncher {
     /** 挖洞会让整条状态栏重绘，必须节流，否则等于每帧全画一遍。 */
     private static final long INVALIDATE_INTERVAL_MS = 30L;
     private static final int HOLE_PAD_PX = 2;
-    static boolean installed;
     private static View root;
-    /** 挖洞根的 identityHashCode，供热路径 isRootFast 快速挡掉无关实例。 */
-    private static int rootIdentity;
     private static int rootLeft, rootTop, rootRight, rootBottom;
     private static final int MAX_SEGMENTS = (HoleRects.MAX_HOLES + 1) * (HoleRects.MAX_HOLES + 1);
     private static final int[] segLeft = new int[MAX_SEGMENTS];
@@ -23,7 +20,7 @@ final class HolePuncher {
     private static boolean poemValid;
     private static boolean tallRoot;
     private static boolean inDraw;
-    private static final ClipStack clips = new ClipStack();
+    private static boolean appliedClip;
     private static long lastInvalidateAt;
     private static final List<HoleRects.Hole> holes = new ArrayList<>(8);
     private HolePuncher() {
@@ -54,17 +51,12 @@ final class HolePuncher {
     }
 
     static void bindRoot(View v) {
+        if (root == v) return;
+        clear();
         root = v;
-        rootIdentity = v == null ? 0 : System.identityHashCode(v);
+        appliedClip = false;
+        lastInvalidateAt = -INVALIDATE_INTERVAL_MS;
         refreshBounds();
-        // 「整屏根」= 比状态栏本身高得多。用 root 自己的状态栏高度做基准，
-        // 而不是写死 400px（那个阈值只对高分辨率机型成立）。
-        final int h = rootBottom - rootTop;
-        int barH = v == null ? 0 : ViewTree.statusBarHeightPx(v);
-        if (barH <= 0) {
-            barH = 24 * 3;
-        }
-        tallRoot = v != null && h > HOLE_PAD_PX * 8 && h > barH * 3;
         RootHook hk = rootHook;
         if (hk != null && v != null) {
             try {
@@ -85,18 +77,30 @@ final class HolePuncher {
         rootHook = h;
     }
 
+    private static final int[] rootLocation = new int[2];
+
     static void refreshBounds() {
         View v = root;
         if (v == null) {
             rootLeft = rootTop = rootRight = rootBottom = 0;
+            tallRoot = false;
             return;
         }
-        int[] loc = new int[2];
-        v.getLocationOnScreen(loc);
-        rootLeft = loc[0];
-        rootTop = loc[1];
+        v.getLocationOnScreen(rootLocation);
+        rootLeft = rootLocation[0];
+        rootTop = rootLocation[1];
         rootRight = rootLeft + v.getWidth();
         rootBottom = rootTop + v.getHeight();
+        // 「整屏根」= 比状态栏本身高得多。用 root 自己的状态栏高度做基准，
+        // 而不是写死 400px（那个阈值只对高分辨率机型成立）。
+        final int h = rootBottom - rootTop;
+        int barH = ViewTree.statusBarHeightPx(v);
+        if (barH <= 0) {
+            barH = 24 * 3;
+        }
+        tallRoot = h > HOLE_PAD_PX * 8 && h > barH * 3;
+        // A shrinking font or moving root must also erase the old clipping band.
+        v.invalidate();
     }
 
     static void updatePoemSegments(float[] lefts, float[] rights, int count,
@@ -180,86 +184,60 @@ final class HolePuncher {
         segCount = 0;
         dirtyL = 0;
         dirtyR = 0;
-        clips.clear();
         if (hadClip && root != null) {
             root.invalidate();
         }
     }
 
-    static boolean isRoot(View v) {
-        return installed && v != null && v == root;
+    static boolean rootAttached() {
+        return root != null && root.isAttachedToWindow();
     }
 
-    /**
-     * 极热的快速判定。挖洞根若落到框架基类（如 ViewGroup.dispatchDraw），
-     * 这个判断会被全进程每个同类 View 的每次绘制调用一次，所以必须便宜。
-     *
-     * <p>用 {@code installed} 布尔短路 + identityHashCode 整数比较，
-     * 绝大多数实例在第一次整数比较就被挡掉。实测该机型就是 ViewGroup 基类，
-     * 这条路径每帧要跑几千次，所以单独抽出来。
-     */
-    static boolean isRootFast(View v) {
-        if (!installed || v == null) {
-            return false;
-        }
-        if (System.identityHashCode(v) != rootIdentity) {
-            return false;
-        }
-        return v == root;
+    static boolean isRootFast(View view) {
+        return view != null && view == root;
     }
 
-    static boolean beginClip(Canvas canvas, View view) {
-        if (canvas == null || view == null || view != root) {
-            return false;
-        }
-        if (inDraw) {
-            return false;
-        }
-        if (!poemValid || segCount <= 0) {
-            return false;
-        }
+    static boolean hasAppliedClip() {
+        return appliedClip;
+    }
 
-        if (segCount > 1 && DebugFrames.pending()) {
-            DebugFrames.consume();
-            Log.diag("POEM clip segs=" + segCount
-                    + " root=" + (root == null ? "null" : root.getClass().getSimpleName())
-                    + " tall=" + tallRoot
-                    + " band=" + (int) bandTop + "-" + (int) bandBottom
-                    + " rootBox=" + rootLeft + "," + rootTop + "-" + rootRight + "," + rootBottom);
+    static int beginClip(Canvas canvas, View view) {
+        if (canvas == null || view != root || inDraw || !poemValid || segCount <= 0) {
+            return -1;
         }
-        if (!clips.push(canvas.save())) {
-            return false;
+        float top = tallRoot ? Math.max(0f, bandTop - rootTop - HOLE_PAD_PX) : 0f;
+        float bottom = rootBottom - rootTop;
+        if (tallRoot) bottom = Math.min(bottom, bandBottom - rootTop + HOLE_PAD_PX);
+        if (bottom <= top) return -1;
+
+        int saved;
+        try {
+            saved = canvas.save();
+        } catch (RuntimeException e) {
+            return -1;
         }
-        final float top;
-        final float bottom;
-        if (tallRoot) {
-            top = Math.max(0f, bandTop - rootTop - HOLE_PAD_PX);
-            bottom = Math.min(rootBottom - rootTop, bandBottom - rootTop + HOLE_PAD_PX);
-            if (bottom <= top) {
-                clips.pop();
-                return false;
+        try {
+            for (int i = 0; i < segCount; i++) {
+                canvas.clipOutRect(segLeft[i] - rootLeft - HOLE_PAD_PX, top,
+                        segRight[i] - rootLeft + HOLE_PAD_PX, bottom);
             }
-        } else {
-            top = 0f;
-            bottom = rootBottom - rootTop;
-        }
-        for (int i = 0; i < segCount; i++) {
-
-            float l = segLeft[i] - rootLeft - HOLE_PAD_PX;
-            float r = segRight[i] - rootLeft + HOLE_PAD_PX;
-            canvas.clipOutRect(l, top, r, bottom);
+        } catch (RuntimeException e) {
+            endClip(canvas, saved);
+            return -1;
         }
         inDraw = true;
-        return true;
+        appliedClip = true;
+        return saved;
     }
 
-    static void endClip(Canvas canvas) {
-        inDraw = false;
-        int saveCount = clips.pop();
-        if (saveCount < 0 || canvas == null) {
-            return;
+    static void endClip(Canvas canvas, int saved) {
+        try {
+            canvas.restoreToCount(saved);
+        } catch (RuntimeException ignored) {
+            // Do not replace an exception from the framework draw method.
+        } finally {
+            inDraw = false;
         }
-        canvas.restoreToCount(saveCount);
     }
 
     /**
@@ -273,7 +251,7 @@ final class HolePuncher {
             return false;
         }
         View p = overlay;
-        for (int i = 0; i < 32 && p != null; i++) {
+        while (p != null) {
             if (p == candidate) {
                 return true;
             }

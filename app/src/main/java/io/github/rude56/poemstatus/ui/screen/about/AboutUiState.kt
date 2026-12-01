@@ -7,7 +7,8 @@ data class AboutUiState(
     val appName: String,
     val versionName: String,
     val links: List<AboutLink>,
-    val debugLog: Boolean = false,
+    val recording: Boolean,
+    val exporting: Boolean,
 )
 
 @Immutable
@@ -21,6 +22,6 @@ data class AboutLink(
 data class AboutActions(
     val onBack: () -> Unit,
     val onOpenLink: (String) -> Unit,
-    val onSetDebugLog: (Boolean) -> Unit = {},
-    val onExportLog: () -> Unit = {},
+    val onSetRecording: (Boolean) -> Unit,
+    val onExportLog: () -> Unit,
 )

@@ -2,9 +2,6 @@ package io.github.rude56.poemstatus.ui.screen.library
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Context
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -22,6 +19,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -42,20 +40,23 @@ import io.github.rude56.poemstatus.ui.navigation3.Route
 import io.github.rude56.poemstatus.ui.screen.home.ToastHolder
 import io.github.rude56.poemstatus.ui.util.TopTabScrollRegistry
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
 fun LibraryScreen(bottomInnerPadding: Dp = 0.dp) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val navigator = LocalNavigator.current
     val poems = AppState.poems.value
     val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
-    var importVisible by remember { mutableStateOf(false) }
-    var importText by remember { mutableStateOf("") }
-    var batchMode by remember { mutableStateOf(false) }
-    var exportVisible by remember { mutableStateOf(false) }
+    var importForm by remember { mutableStateOf<PoemImportForm?>(null) }
+    var exportPreview by remember { mutableStateOf<PoemTextCodec.Export?>(null) }
+    var preparingBatch by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var merging by remember { mutableStateOf(false) }
+    var preparingExport by remember { mutableStateOf(false) }
     var draggingId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(0f) }
     val working = remember(poems) { mutableStateOf(poems) }
@@ -68,9 +69,7 @@ fun LibraryScreen(bottomInnerPadding: Dp = 0.dp) {
             shown
         } else {
             shown.filter {
-                it.text.contains(query, true) ||
-                    it.author.contains(query, true) ||
-                    it.source.contains(query, true)
+                it.text.contains(query, true)
             }
         }
     }
@@ -87,8 +86,31 @@ fun LibraryScreen(bottomInnerPadding: Dp = 0.dp) {
     }
 
     val visibleIds = remember(filtered) { filtered.mapTo(HashSet(filtered.size * 2)) { it.id } }
-    val exportedText = remember(poems) { PoemTextCodec.encode(poems) }
-    val parsedCount = remember(importText) { PoemTextCodec.decode(importText).size }
+    fun formatError(error: PoemTextCodec.FormatException): String = if (error.unsupportedVersion) {
+        resources.getString(R.string.poem_backup_unsupported)
+    } else {
+        resources.getString(R.string.poem_format_error, error.line)
+    }
+
+    val draft = importForm?.draft
+    LaunchedEffect(draft) {
+        if (draft == null || importForm?.checked != null) return@LaunchedEffect
+        if (draft.text.isNotEmpty()) delay(160)
+        val checked = withContext(Dispatchers.Default) { draft.check() }
+        importForm = importForm?.accept(checked)
+    }
+
+    val picker = rememberLibraryPicker(onExportLaunched = { exportPreview = null }) { original, restored, checked, message ->
+        // A late result must not replace a draft the user has edited or closed.
+        if (original == null || importForm?.draft === original) {
+            val form = PoemImportForm(restored)
+            importForm = if (checked is CheckedImport.Valid) form.acceptFile(restored, checked) else form
+            when {
+                checked is CheckedImport.Invalid -> ToastHolder.show(formatError(checked.error))
+                message != null -> ToastHolder.show(resources.getString(message))
+            }
+        }
+    }
 
     fun toggle(target: PoemItem, on: Boolean) {
         val base = if (draggingId != null) working.value else poems
@@ -113,51 +135,33 @@ fun LibraryScreen(bottomInnerPadding: Dp = 0.dp) {
             dragOffset += step
         }
     }
-    fun commitImport(text: String) {
-        if (batchMode) {
-
-            val parsed = PoemTextCodec.decode(text)
-            AppState.persistPoems(context, parsed)
-            importVisible = false
-            importText = ""
-            batchMode = false
-            ToastHolder.show(context.getString(R.string.batch_saved, parsed.size))
-            return
-        }
-        val list = poems.toMutableList()
-        val result = PoemTextCodec.merge(list, PoemTextCodec.decode(text))
-        if (result[0] > 0) AppState.persistPoems(context, list)
-        importVisible = false
-        importText = ""
-        ToastHolder.show(context.getString(R.string.import_result, result[0], result[1]))
+    fun clearImport() {
+        preparingBatch?.cancel()
+        preparingBatch = null
+        importForm = null
     }
 
-    val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/plain")
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val payload = exportedText
+    fun commitImport() {
+        if (picker.busy || merging) return
+        val checked = importForm?.checked as? CheckedImport.Valid ?: return
+        merging = true
         scope.launch {
-            val ok = withContext(Dispatchers.IO) { writeTextTo(context, uri, payload) }
-            ToastHolder.show(
-                context.getString(
-                    if (ok) R.string.poem_export_done else R.string.poem_export_failed
-                )
-            )
-        }
-    }
-
-    val importPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val content = withContext(Dispatchers.IO) { readTextFrom(context, uri) }
-            if (content.isNullOrBlank()) {
-                ToastHolder.show(context.getString(R.string.poem_import_read_failed))
-            } else {
-                importText = content
-            }
+            try {
+                while (importForm?.checked === checked) {
+                    val base = AppState.poems.value
+                    val change = withContext(Dispatchers.Default) { checked.prepare(base) }
+                    if (importForm?.checked !== checked) break
+                    if (AppState.poems.value !== base) continue
+                    val write = change.rows?.let { AppState.persistPoems(context, it) }
+                    clearImport()
+                    write?.join()
+                    val message = if (checked.draft.mode == ImportMode.BATCH) {
+                        resources.getString(R.string.batch_saved, change.count)
+                    } else resources.getString(R.string.import_result, change.count, change.skipped)
+                    ToastHolder.show(message)
+                    break
+                }
+            } finally { merging = false }
         }
     }
 
@@ -190,60 +194,79 @@ fun LibraryScreen(bottomInnerPadding: Dp = 0.dp) {
             if (h > 0f && h != rowHeightPx) rowHeightPx = h
         },
         onOpenImport = {
-            batchMode = false
-            importText = ""
-            importVisible = true
+            clearImport()
+            importForm = PoemImportForm(ImportDraft())
         },
         onOpenBatchEdit = {
-
-            batchMode = true
-            importText = exportedText
-            importVisible = true
+            clearImport()
+            val snapshot = AppState.poems.value
+            preparingBatch = scope.launch {
+                val text = withContext(Dispatchers.Default) { PoemTextCodec.encode(snapshot) }
+                importForm = PoemImportForm(ImportDraft(text, ImportMode.BATCH))
+            }
         },
-        onCloseImport = {
-            importVisible = false
-            importText = ""
-            batchMode = false
+        onCloseImport = ::clearImport,
+        onImportTextChange = { text ->
+            val previous = importForm
+            val next = previous?.edit(text)
+            if (next !== previous) {
+                importForm = next
+            }
         },
-        onImportTextChange = { importText = it },
-        onPickImportFile = {
-
-            importPicker.launch(arrayOf("text/plain", "*/*"))
+        onPickImportFile = { importForm?.draft?.let(picker.pick) },
+        onConfirmImport = ::commitImport,
+        onOpenExport = {
+            if (!preparingExport && !picker.busy && exportPreview == null) {
+                preparingExport = true
+                val snapshot = AppState.poems.value
+                scope.launch {
+                    try {
+                        exportPreview = withContext(Dispatchers.Default) { PoemTextCodec.encodeExport(snapshot) }
+                    } finally {
+                        preparingExport = false
+                    }
+                }
+            }
         },
-        onConfirmImport = { commitImport(importText) },
-        onOpenExport = { exportVisible = true },
-        onCloseExport = { exportVisible = false },
+        onCloseExport = { exportPreview = null },
         onCopyExport = {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("poems", exportedText))
-            exportVisible = false
-            ToastHolder.show(context.getString(R.string.poem_copied))
+            exportPreview?.let { snapshot ->
+                try {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                        ?: error("Clipboard unavailable")
+                    clipboard.setPrimaryClip(ClipData.newPlainText("poems", snapshot.text()))
+                    exportPreview = null
+                    ToastHolder.show(resources.getString(R.string.poem_copied))
+                } catch (_: RuntimeException) {
+                    ToastHolder.show(resources.getString(R.string.poem_copy_failed))
+                }
+            }
         },
-        onExportFile = {
-            exportVisible = false
-
-            exportLauncher.launch(exportFileName(poems.size))
-        },
+        onExportFile = { exportPreview?.let(picker.export) },
     )
 
+    val checked = importForm?.checked
+    val fileBusy = picker.busy || merging
     val state = LibraryUiState(
         listState = listState,
         marqueeSpeedPx = marqueeSpeedPx,
-        showAuthor = cfg.showAuthor,
-        showSource = cfg.showSource,
         poems = poems,
         visiblePoems = filtered,
         indexById = indexById,
         query = query,
-        enabledCount = poems.count { it.enabled },
+        enabledCount = remember(poems) { poems.count { it.enabled } },
         draggingId = draggingId,
         dragOffsetPx = dragOffset,
-        exportText = exportedText,
-        importVisible = importVisible,
-        importText = importText,
-        batchMode = batchMode,
-        parsedCount = parsedCount,
-        exportVisible = exportVisible,
+        exportText = exportPreview?.text().orEmpty(),
+        importVisible = draft != null,
+        importText = draft?.text.orEmpty(),
+        batchMode = draft?.mode == ImportMode.BATCH,
+        parsedCount = (checked as? CheckedImport.Valid)?.rows?.size ?: 0,
+        importError = (checked as? CheckedImport.Invalid)?.let { formatError(it.error) },
+        importChecking = fileBusy || (draft != null && checked == null),
+        canConfirmImport = checked is CheckedImport.Valid && !fileBusy,
+        canPickImportFile = !fileBusy,
+        exportVisible = exportPreview != null,
     )
 
     LaunchedEffect(listState) {
@@ -321,35 +344,4 @@ private fun moveAmongVisible(
 ): List<PoemItem> {
     val out = list.toMutableList()
     return if (PoemLibrary.moveAmongVisible(out, id, visible, step)) out else list
-}
-
-private fun readTextFrom(context: Context, uri: android.net.Uri): String? = try {
-    context.contentResolver.openInputStream(uri)?.use { input ->
-
-        val buf = ByteArray(1 shl 20)
-        var len = 0
-        var n: Int
-        while (len < buf.size) {
-            n = input.read(buf, len, buf.size - len)
-            if (n <= 0) break
-            len += n
-        }
-        String(buf, 0, len, Charsets.UTF_8).removePrefix("\uFEFF")
-    }
-} catch (t: Throwable) {
-    null
-}
-private fun writeTextTo(context: Context, uri: android.net.Uri, text: String): Boolean = try {
-    context.contentResolver.openOutputStream(uri)?.use { out ->
-        out.write(text.toByteArray(Charsets.UTF_8))
-    }
-    true
-} catch (t: Throwable) {
-    false
-}
-
-private fun exportFileName(count: Int): String {
-    val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-        .format(java.util.Date())
-    return "古诗库-$count-$date.txt"
 }

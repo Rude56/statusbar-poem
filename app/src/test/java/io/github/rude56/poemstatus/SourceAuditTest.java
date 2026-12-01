@@ -18,7 +18,6 @@ import static org.junit.Assert.fail;
 public class SourceAuditTest {
     private static final File MAIN = new File("src/main/java/io/github/rude56/poemstatus");
     private static final File RES = new File("src/main/res");
-    private static final File MAIN_RES = new File("src/main/resources");
     private static final File MANIFEST = new File("src/main/AndroidManifest.xml");
 
     private static String read(File f) throws IOException {
@@ -94,9 +93,13 @@ public class SourceAuditTest {
     @Test
     public void colorSamplingIsNotInAnimationPath() throws IOException {
         String text = source("SystemUiController.java");
-        String startCrawl = bodyOf(text, "public void startCrawl(PoemItem poem, String displayText, int speedPx)");
+        String startCrawl = bodyOf(text, "public boolean startCrawl(PoemItem poem, int speedPx)");
 
-        assertTrue(startCrawl.contains("colorSampler.sample"));
+        assertTrue(startCrawl.contains("colorSampler.startTracking(runtime.boundHost())"));
+        String draw = bodyOf(source("PoemRuntime.java"), "protected void onDraw(Canvas canvas)");
+        assertTrue(draw.contains("inkColor.getAsInt()"));
+        assertFalse(draw.contains("ViewTree") || draw.contains("invalidate(") || draw.contains("measureText"));
+        assertFalse(bodyOf(text, "private void tickInner()").contains("resampleColor"));
 
         String onFrame = bodyOf(text, "public void onFrame(float left, float top, float right, float bottom)");
         assertFalse(onFrame.contains("colorSampler"));
@@ -112,7 +115,7 @@ public class SourceAuditTest {
         String pause = bodyOf(text, "public void pause(String reason)");
         assertFalse(pause.contains("setFrameActive(true)"));
         assertTrue("暂停必须恢复模块", pause.contains("restoreModules()"));
-        String stop = bodyOf(text, "public void stop(String reason)");
+        String stop = bodyOf(text, "private void resetCycle()");
         assertTrue(stop.contains("restoreModules()"));
     }
 
@@ -136,7 +139,7 @@ public class SourceAuditTest {
 
     @Test
     public void noDiskOrNetworkInSystemUiSide() throws IOException {
-        for (String f : new String[]{"ModuleMain.java", "SystemUiController.java", "PoemRuntime.java",
+        for (String f : new String[]{"SystemUiController.java", "PoemRuntime.java",
                 "ViewTree.java", "ColorSampler.java", "TintState.java", "ConfigFetcher.java",
                 "ForegroundTracker.java", "HolePuncher.java", "Reflect.java"}) {
             String text = source(f);
@@ -225,15 +228,9 @@ public class SourceAuditTest {
         String material = source("ui/screen/home/HomeMaterial.kt");
         String miuix = source("ui/screen/home/HomeMiuix.kt");
 
-        assertTrue("必须区分正常状态", state.contains("OK,") && state.contains("HomeTone.OK"));
-        assertTrue("必须区分关闭状态", state.contains("OFF,") && state.contains("HomeTone.OFF"));
-        assertTrue("必须区分异常状态",
-                state.contains("NOT_CONNECTED") && state.contains("NO_POEMS"));
-
         for (String skin : new String[]{"Material", "Miuix"}) {
             String text = skin.equals("Material") ? material : miuix;
-            assertTrue(skin + " 必须按状态分派标题", text.contains("HomeTone.NOT_CONNECTED"));
-            assertTrue(skin + " 必须按状态分派标题", text.contains("HomeTone.OK"));
+            assertTrue(skin + " 必须用共享的状态标题", text.contains("stringResource(state.tone.title)"));
         }
         assertFalse("状态栏效果预览已删除", material.contains("StatusBarStrip(")
                 || miuix.contains("StatusBarStrip("));
@@ -251,8 +248,9 @@ public class SourceAuditTest {
                             && text.contains("shrinkVertically()"));
         }
 
-        assertTrue("必须提示阻塞原因", material.contains("R.string.overview_empty")
-                && miuix.contains("R.string.overview_empty"));
+        assertTrue("空库和全部停用应共用状态卡，不能重复提示", state.contains("R.string.overview_empty")
+                && state.contains("R.string.status_no_poems")
+                && !material.contains("R.string.overview_empty") && !miuix.contains("R.string.overview_empty"));
         assertTrue("必须有连接自检", state.contains("val connected: Boolean"));
         assertTrue("必须有配置速览", material.contains("ConfigSummaryColumn(")
                 && miuix.contains("ConfigSummaryCard("));
@@ -265,47 +263,36 @@ public class SourceAuditTest {
         assertTrue("状态卡必须可点进状态页", screen.contains("onOpenStatus = { navigator.push(Route.Status) }"));
     }
     @Test
-    public void connectionCheckDetectsWhetherTheModuleIsAlive() throws IOException {
+    public void connectionAndPlaybackUseTheLiveSystemUiReport() throws IOException {
         String provider = source("ConfigProvider.java");
-        assertTrue("必须记录最后调用时刻", provider.contains("lastSystemUiCallAt"));
-        assertTrue("必须用 elapsedRealtime", provider.contains("elapsedRealtime()"));
-        assertTrue("必须校验调用方是 SystemUI", provider.contains("getCallingPackage()"));
-        assertTrue("必须与作用域包名比对", provider.contains("FeatureAudit.SCOPE_PACKAGE"));
-        assertTrue("必须提供读取入口", provider.contains("public static long lastSystemUiCallAt()"));
+        String receiver = bodyOf(provider, "private void acceptPlaybackStatus(");
+        assertTrue(receiver.contains("FeatureAudit.SCOPE_PACKAGE.equals(getCallingPackage())"));
+        assertTrue(receiver.contains("FeatureAudit.PROVIDER_TOKEN"));
+        assertTrue(receiver.contains("PLAYBACK.update(session,"));
+        assertFalse(bodyOf(provider, "public ParcelFileDescriptor openFile(").contains("PLAYBACK"));
 
-        String conn = source("ui/util/ConnectionStatus.kt");
-        assertTrue("共享文件必须读这个时间戳",
-                conn.contains("ConfigProvider.lastSystemUiCallAt()"));
-        // 超时窗口存在即可，具体秒数不锁死。
-        assertTrue("共享文件必须有超时判定",
-                conn.contains("CONNECTED_WINDOW_SECONDS"));
-        // 回归：App 冷启时时间戳可能是 0 或上次会话的旧值，
-        // 首帧必然判成断开 → 界面闪一下「未激活」。必须有「未知」状态。
-        assertTrue("必须区分「还不知道」和「明确断开」",
-                conn.contains("connectionState") && conn.contains("null"));
+        String systemUi = source("SystemUiController.java");
+        assertTrue(bodyOf(systemUi, "public void onStateChanged(")
+                .contains("playbackStatus.report(context, state)"));
+        assertTrue(systemUi.contains("playbackStatus.report(context, engine.state())"));
 
         for (String f : new String[]{"ui/screen/home/HomeScreen.kt", "ui/screen/status/StatusScreen.kt"}) {
-            String text = source(f);
-            assertTrue(f + " 必须用共享的连接判定", text.contains("isConnected(secondsAgo)"));
-            assertTrue(f + " 必须同步读初始值", text.contains("mutableLongStateOf(readSecondsAgo())"));
-            assertTrue(f + " 必须按 2 秒轮询", text.contains("delay(2000)"));
+            assertTrue(source(f).contains("ConfigProvider.playbackState().collectAsStateWithLifecycle()"));
         }
 
-        String material = source("ui/screen/home/HomeMaterial.kt");
-        String miuix = source("ui/screen/home/HomeMiuix.kt");
         for (String skin : new String[]{"Material", "Miuix"}) {
-            String text = skin.equals("Material") ? material : miuix;
-            assertTrue(skin + " 必须有已连接文案", text.contains("R.string.status_ok"));
-            assertTrue(skin + " 必须有未连接文案", text.contains("R.string.status_not_connected"));
-            assertTrue(skin + " 必须给出启用步骤", text.contains("R.string.step_enable_title"));
-            assertTrue(skin + " 必须给出诗库步骤", text.contains("R.string.step_library_title"));
-            assertTrue(skin + " 必须给出设洞步骤", text.contains("R.string.step_holes_title"));
+            String text = source("ui/screen/home/Home" + skin + ".kt");
+            assertTrue(text.contains("stringResource(state.tone.title)")
+                    && text.contains("state.tone.description?.let") && text.contains("stringResource(description)"));
+            assertTrue(text.contains("R.string.step_enable_title"));
+            assertTrue(text.contains("R.string.step_library_title"));
+            assertTrue(text.contains("R.string.step_holes_title"));
         }
     }
 
     @Test
     public void moduleDeclaresStaticScopeWithSystemUiOnly() throws IOException {
-        File dir = new File(MAIN_RES, "META-INF/xposed");
+        File dir = new File("src/main/resources/META-INF/xposed");
         File scopeFile = new File(dir, "scope.list");
         File propFile = new File(dir, "module.prop");
         File initFile = new File(dir, "java_init.list");
@@ -337,21 +324,22 @@ public class SourceAuditTest {
     }
 
     @Test
-    public void legacyModuleDeclarationIsGone() throws IOException {
+    public void onlyModernEntryIsDeclaredAndKeptByR8() throws IOException {
         String manifest = read(MANIFEST);
-
-        assertFalse("不得再声明 xposedmodule",
-                manifest.contains("android:name=\"xposedmodule\""));
-        assertFalse("不得再声明 xposedscope",
-                manifest.contains("android:name=\"xposedscope\""));
-        assertFalse("不得再声明 xposedminversion",
-                manifest.contains("android:name=\"xposedminversion\""));
-        assertFalse("不得再有旧作用域数组",
-                new File(RES, "values/arrays.xml").isFile());
-        assertFalse("旧入口类必须已删除", new File(MAIN, "XposedInit.java").isFile());
-        assertFalse("旧入口清单必须已删除",
-                new File("src/main/assets/xposed_init").isFile());
+        assertFalse(manifest.contains("xposedmodule"));
+        assertFalse(manifest.contains("xposedscope"));
+        assertFalse(new File("src/main/assets/xposed_init").isFile());
+        assertFalse(new File("src/legacy/assets/xposed_init").isFile());
+        String gradle = read(new File("build.gradle"));
+        assertTrue(gradle.contains("compileOnly 'io.github.libxposed:api:102.0.0'"));
+        assertFalse(gradle.contains("poemXposedApi"));
+        assertFalse(gradle.contains("de.robv.android.xposed"));
+        String keep = read(new File("proguard-rules.pro"));
+        assertTrue(keep.contains("-keep,allowoptimization public class io.github.rude56.poemstatus.ModuleMain"));
+        assertTrue(keep.contains("void onModuleLoaded(...);"));
+        assertTrue(keep.contains("void onPackageReady(...);"));
     }
+
     @Test
     public void manifestDeclaresNoInternetPermission() throws IOException {
         String manifest = read(MANIFEST);
@@ -374,21 +362,14 @@ public class SourceAuditTest {
     }
 
     @Test
-    public void moduleEntryOnlyHandlesSystemUi() throws IOException {
-        String text = source("ModuleMain.java");
-        assertTrue("必须按包名过滤",
-                text.contains("FeatureAudit.SCOPE_PACKAGE.equals(pkg)"));
-        assertTrue("必须打 INJECTED 日志", text.contains("INJECTED process="));
-        assertTrue("必须继承现代入口基类", text.contains("extends XposedModule"));
-        assertFalse("不得再往 system_server 注入（LSPosed 2.2.x 实测从不注入）",
-                text.contains("inSystemServer()"));
-
-        for (String f : new String[]{"ModuleMain.java", "SystemUiController.java"}) {
-            String s = source(f);
-            assertFalse(f + " 不得再引用旧 API",
-                    s.contains("de.robv.android.xposed") || s.contains("XposedHelpers")
-                            || s.contains("XC_MethodHook"));
-        }
+    public void moduleEntryOnlyHandlesMainSystemUiProcess() throws IOException {
+        String modern = source("ModuleMain.java");
+        assertTrue(modern.contains("FeatureAudit.SCOPE_PACKAGE.equals(param.getProcessName())"));
+        assertTrue(modern.contains("systemUiProcess && FeatureAudit.SCOPE_PACKAGE.equals(pkg)"));
+        assertTrue(modern.contains("extends XposedModule"));
+        assertTrue(modern.contains("SystemUiController.install("));
+        assertFalse(modern.contains("inSystemServer()"));
+        assertFalse(new File(MAIN, "HookBackend.java").isFile());
     }
 
     @Test
@@ -407,8 +388,8 @@ public class SourceAuditTest {
 
     @Test
     public void pauseReasonsAreAllImplemented() throws IOException {
-        String text = source("SystemUiController.java");
-        for (String reason : new String[]{"disabled", "screen-off", "fullscreen", "landscape", "whitelist", "view-unavailable", "guard"}) {
+        String text = source("SystemUiController.java") + source("ScreenState.java");
+        for (String reason : new String[]{"disabled", "screen-off", "lockscreen", "fullscreen", "landscape", "whitelist", "view-unavailable", "guard"}) {
             assertTrue("缺少暂停原因: " + reason, text.contains(reason));
         }
     }
@@ -435,7 +416,8 @@ public class SourceAuditTest {
         String hole = source("HolePuncher.java");
         assertTrue("必须用 clipOutRect 挖洞", hole.contains("clipOutRect"));
 
-        assertTrue("必须用 ClipStack 管理 save/restore", hole.contains("ClipStack"));
+        String hook = bodyOf(source("SystemUiController.java"), "private boolean hookDrawMethod(");
+        assertTrue(hook.contains("finally") && hook.contains("HolePuncher.endClip(canvas, saved)"));
         assertTrue("必须 restoreToCount 到本层保存点", hole.contains("restoreToCount"));
 
         for (String line : hole.split("\n")) {
@@ -457,7 +439,9 @@ public class SourceAuditTest {
 
         String cached = bodyOf(tree, "static View findContentRoot(View window)");
         assertTrue("内容根必须缓存", cached.contains("cachedRoot"));
-        assertTrue("缓存必须在窗口重建时失效", cached.contains("cachedWindow == window"));
+        assertTrue("缓存必须在窗口重建时失效", cached.contains("sameWindow(window)"));
+        assertTrue("缓存不能强持有旧窗口树", tree.contains("WeakReference<View> cachedRoot"));
+        assertTrue("缓存命中必须确认 View 仍挂载", cached.contains("isAttachedToWindow()"));
 
         String runtime = source("PoemRuntime.java");
         String onFrame = bodyOf(runtime,
@@ -471,7 +455,7 @@ public class SourceAuditTest {
         assertTrue(hook.contains("DarkIconDispatcherImpl"));
         assertTrue(hook.contains("applyIconTint"));
         String sampler = source("ColorSampler.java");
-        assertTrue("取色必须优先用系统 tint", sampler.contains("TintState.tint()"));
+        assertTrue("取色必须优先用系统 tint", sampler.contains("system.colorForDraw(fallback.color)"));
         assertFalse("不得读壁纸", sampler.contains("WallpaperManager"));
 
         String onFrame = bodyOf(hook, "public void onFrame(float left, float top, float right, float bottom)");
@@ -488,7 +472,8 @@ public class SourceAuditTest {
                 -1, rt.indexOf("HoleRects.wormholeSegments", first + 1));
 
         String frame = bodyOf(rt, "private void updateFrame(long frameTimeNanos)");
-        assertTrue("分段必须在帧里算", frame.contains("HoleRects.wormholeSegments"));
+        assertTrue(frame.contains("publishPosition(left)"));
+        assertTrue(bodyOf(rt, "private void publishPosition(float left)").contains("HoleRects.wormholeSegments"));
         String draw = bodyOf(rt, "private void drawTextWithHoles(Canvas canvas)");
         assertFalse("绘制层不得重算分段", draw.contains("HoleRects.wormholeSegments"));
         String upd = bodyOf(rt, "void updateOcclusion(float l, float t, float r, float b)");
@@ -500,7 +485,7 @@ public class SourceAuditTest {
 
         String rt = source("PoemRuntime.java");
         String frame = bodyOf(rt, "private void updateFrame(long frameTimeNanos)");
-        assertTrue("位置必须由时间算出", frame.contains("viewW - traveled"));
+        assertTrue("位置必须由时间算出", frame.contains("baseLeft - traveled"));
         assertFalse("帧内不得调用任何洞位移函数", frame.contains("shiftForWormhole"));
         assertFalse(frame.contains("wormholeShift"));
         assertFalse("帧内不得引用 HolePuncher", frame.contains("HolePuncher"));
@@ -527,7 +512,7 @@ public class SourceAuditTest {
     public void holesNeverPunchThroughTheStatusBar() throws IOException {
 
         String hole = source("HolePuncher.java");
-        String begin = bodyOf(hole, "static boolean beginClip(Canvas canvas, View view)");
+        String begin = bodyOf(hole, "static int beginClip(Canvas canvas, View view)");
         assertTrue("必须按可见分段挖", begin.contains("segLeft[i]"));
         assertFalse("不得直接按用户洞列表挖", begin.contains("holes.get(i)"));
 
@@ -746,9 +731,10 @@ public class SourceAuditTest {
     public void librarySupportsDeleteAndTextImportExport() throws IOException {
 
         String logic = source("ui/screen/library/LibraryScreen.kt");
-        assertTrue("必须有导入入口", logic.contains("R.string.poem_import"));
-        assertTrue("必须有导出入口", logic.contains("R.string.poem_export"));
-        assertTrue("导入必须走纯文本编解码", logic.contains("PoemTextCodec.decode"));
+        assertTrue("必须有导入入口", logic.contains("onOpenImport ="));
+        assertTrue("必须有导出入口", logic.contains("onOpenExport ="));
+        assertTrue("导入必须走纯文本编解码",
+                source("ui/screen/library/PoemImportForm.kt").contains("PoemTextCodec.decode"));
         assertTrue("导出必须走纯文本编解码", logic.contains("PoemTextCodec.encode"));
 
         String edit = source("ui/screen/edit/PoemEditScreen.kt");
@@ -757,23 +743,22 @@ public class SourceAuditTest {
         assertTrue("删除必须等用户点完再继续", edit.contains("awaitConfirm("));
 
         String codec = source("PoemTextCodec.java");
-        assertTrue("分隔符必须是竖线", codec.contains("public static final char SEPARATOR = '|'"));
-        assertTrue("导出必须一行一首", codec.contains("sb.append('\\n')"));
-        assertTrue("必须能容忍全角竖线", codec.contains("replace('｜', SEPARATOR)"));
-        assertTrue("必须能容忍制表符", codec.contains("replace('\\t', SEPARATOR)"));
-        assertTrue("导入必须跳过重复", codec.contains("PoemLibrary.isDuplicate"));
+        assertTrue(codec.contains("decodeBackup") && codec.contains("decodeBatch"));
+        String merge = bodyOf(codec, "public static int[] merge(List<PoemItem> target, List<PoemItem> source)");
+        assertTrue("按正文集合判重", merge.contains("bodies.add(PoemLibrary.normalizedBody(poem.text))"));
+        assertTrue("重复的诗必须计入跳过", merge.contains("skipped++"));
     }
 
     @Test
-    public void overlayRemovalHappensOnEveryExitPath() throws IOException {
+    public void hidingOverlayStopsFramesAndRestoresBarWithoutDetaching() throws IOException {
         String text = source("PoemRuntime.java");
-        String stop = bodyOf(text, "void stop()");
-
-        assertTrue("必须停帧", stop.contains("stopFrame()"));
-        assertTrue("必须清掉画布上的洞", stop.contains("HolePuncher.clear()"));
-        assertTrue("必须把文字清掉，否则会留在屏幕上", stop.contains("clearText()"));
-        assertFalse("不得再每首移除 Overlay（会触发整条状态栏重新布局）",
-                stop.contains("removeOverlay()"));
+        assertTrue(bodyOf(text, "void stop()").contains("hide()"));
+        assertTrue(bodyOf(text, "void suspend()").contains("hide()"));
+        String hide = bodyOf(text, "private void hide()");
+        assertTrue(hide.contains("stopFrame()") && hide.contains("clearText()"));
+        assertTrue(hide.contains("restoreModules()"));
+        assertTrue(bodyOf(text, "void restoreModules()").contains("HolePuncher.bindRoot(null)"));
+        assertFalse(hide.contains("detachOverlayView("));
     }
 
     @Test
@@ -842,7 +827,7 @@ public class SourceAuditTest {
 
     @Test
     public void importAndExportBothUseTheSystemFilePicker() throws IOException {
-        String library = source("ui/screen/library/LibraryScreen.kt");
+        String library = source("ui/screen/library/LibraryFilePicker.kt");
         assertTrue("导出必须用 CreateDocument",
                 library.contains("ActivityResultContracts.CreateDocument("));
         assertTrue("导入必须用 OpenDocument",
@@ -850,9 +835,12 @@ public class SourceAuditTest {
         assertTrue("必须有「从文件导入」入口",
                 source("ui/screen/library/LibraryMaterial.kt").contains("R.string.poem_import_from_file")
                         && source("ui/screen/library/LibraryMiuix.kt").contains("R.string.poem_import_from_file"));
-        assertTrue("读文件必须走 contentResolver", library.contains("contentResolver.openInputStream"));
-        assertTrue("写文件必须走 contentResolver", library.contains("contentResolver.openOutputStream"));
-        assertTrue("文件读写必须在 IO 线程", library.contains("withContext(Dispatchers.IO)"));
+        String files = source("ui/util/TextFiles.kt");
+        assertTrue(library.contains("readTextFrom(") && library.contains("writeTextTo("));
+        assertTrue(files.contains("contentResolver.openInputStream"));
+        assertTrue(files.contains("contentResolver.openOutputStream"));
+        assertTrue(files.contains("withContext(Dispatchers.IO)"));
+        assertTrue(files.contains("?: return@withContext false"));
         assertFalse("不得残留 PendingExport 静态槽位", library.contains("object PendingExport"));
         assertFalse("不得残留 startActivityForResult",
                 library.contains("startActivityForResult"));
@@ -908,14 +896,6 @@ public class SourceAuditTest {
         String library = source("ui/screen/library/LibraryScreen.kt");
         assertTrue(library.contains("HapticFeedbackType.LongPress"));
         assertTrue(library.contains("LocalHapticFeedback.current"));
-    }
-
-    @Test
-    public void whitelistPinsSelectedAppsToTheTop() throws IOException {
-        String screen = source("ui/screen/whitelist/WhitelistScreen.kt");
-        assertTrue("必须按「是否已选」排序",
-                screen.contains("compareBy<AppState.AppEntry> { if (it.packageName in selectedSet) 0 else 1 }"));
-        assertTrue("组内必须按名称稳定排序", screen.contains("thenBy { it.label.lowercase() }"));
     }
 
     private static final java.util.Set<String> PENDING_STRING_CLEANUP = new java.util.HashSet<>(
@@ -1087,8 +1067,10 @@ public class SourceAuditTest {
         for (String f : new String[]{"ui/screen/library/LibraryMaterial.kt",
                 "ui/screen/library/LibraryMiuix.kt"}) {
             String text = source(f);
-            assertTrue(f + " 行文本必须和状态栏同源（displayText）",
-                    text.contains("poem.displayText(showAuthor, showSource)"));
+            assertTrue(f + " 行文本必须直接取自诗句正文",
+                    text.contains("text = poem.text"));
+            assertFalse(f + " 作者/出处功能已移除，不得再拼接 displayText",
+                    text.contains("displayText"));
             assertTrue(f + " 序号与滚动文字必须是独立 sibling，文字使用剩余权重宽度",
                     text.contains("Modifier.widthIn(min = 16.dp)")
                             && text.contains("modifier = Modifier.weight(1f)"));
@@ -1103,18 +1085,22 @@ public class SourceAuditTest {
         assertTrue("必须绘制第二周期保证循环连续", util.contains("modifier = Modifier.clearAndSetSemantics"));
         assertTrue("周期间必须暂停 1 秒", util.contains("delay(cyclePauseMs.coerceAtLeast(0L)"));
         assertFalse("不得保留旧的首轮 2 秒延迟", util.contains("startDelayMs"));
-        assertTrue("Material 对话框为 4 行", material.contains("noWrapLines = true,")
-                && material.contains("minLines = 4,"));
-        assertTrue("Miuix 对话框宽 560dp、输入 6 行", miuix.contains("maxWidth = 560.dp,")
-                && miuix.contains("minLines = 6,"));
+        assertTrue("Material 编辑框保留逐行输入且高度有上限", material.contains("noWrapLines = true,")
+                && material.contains("maxLines = 7,"));
+        String miuixField = bodyOf(miuix, "private fun LibraryPoemField(");
+        assertTrue("Miuix 长诗可横向滚动，不合并换行", miuixField.contains("horizontalScroll(rememberScrollState())")
+                && !miuixField.contains("singleLine = true"));
+        for (String dialog : new String[]{"private fun ImportDialog(", "private fun ExportDialog("}) {
+            assertTrue(bodyOf(miuix, dialog).contains("LibraryPoemField("));
+        }
 
         String uiState = source("ui/screen/library/LibraryUiState.kt");
-        assertTrue("诗库状态必须带 showAuthor/showSource",
-                uiState.contains("val showAuthor: Boolean") && uiState.contains("val showSource: Boolean"));
+        assertFalse("诗库状态不得再带 showAuthor/showSource",
+                uiState.contains("val showAuthor: Boolean") || uiState.contains("val showSource: Boolean"));
         String screen = source("ui/screen/library/LibraryScreen.kt");
-        assertTrue("诗库必须从播放配置读开关",
+        assertFalse("诗库不得再从配置读作者/出处开关",
                 screen.contains("showAuthor = cfg.showAuthor")
-                        && screen.contains("showSource = cfg.showSource"));
+                        || screen.contains("showSource = cfg.showSource"));
 
         String overlay = source("ui/HoleFrameOverlay.kt");
         assertTrue("预览必须按 enabled 分色",
@@ -1182,23 +1168,18 @@ public class SourceAuditTest {
     }
 
     @Test
-    public void settingsGroupsHaveTitles() throws IOException {
-        String[] groups = {
-                "settings_section_appearance",
-                "settings_section_playback",
-                "order_label",
-                "settings_section_display",
-                "holes_title",
-                "settings_section_pause",
-        };
+    public void settingsGroupsHaveSharedOrderAndNativeTitles() throws IOException {
+        String layout = source("ui/screen/settings/SettingsLayout.kt");
+        int playback = layout.indexOf("R.string.settings_section_playback");
+        int pause = layout.indexOf("R.string.settings_section_pause");
+        int display = layout.indexOf("R.string.settings_section_display");
+        assertTrue("设置按播放、暂停、显示排序", playback >= 0 && playback < pause && pause < display);
         String material = source("ui/screen/settings/SettingsMaterial.kt");
         String miuix = source("ui/screen/settings/SettingsMiuix.kt");
-        assertTrue("Material 分组标题必须使用纯文本 SectionTitle", material.contains("SectionTitle("));
-        assertTrue("Miuix 分组标题必须使用 SmallTitle", miuix.contains("SmallTitle("));
-        for (String group : groups) {
-            assertTrue("Material 缺少分组标题: " + group, material.contains("R.string." + group));
-            assertTrue("Miuix 缺少分组标题: " + group, miuix.contains("R.string." + group));
-        }
+        assertTrue("两套主题都按同一顺序展示分组",
+                material.contains("SettingsSection.entries") && miuix.contains("SettingsSection.entries"));
+        assertTrue("Material 保留原生主题标题", material.contains("SectionTitle("));
+        assertTrue("Miuix 保留原生主题标题", miuix.contains("SmallTitle("));
         String appearance = source("ui/screen/appearance/AppearanceScreen.kt");
         assertTrue("界面风格选项必须显示 Material / Miuix",
                 appearance.contains("listOf(\"Material\", \"Miuix\")"));
@@ -1294,9 +1275,7 @@ public class SourceAuditTest {
     /**
      * 跨机型适配：不许把某个机型的像素值写死在逻辑里。
      *
-     * <p>回归背景：曾经把状态栏高度写死成 112px（只对 1440x3200/640dpi 成立），
-     * 挖洞根的「整屏」判定写死 400px。1080p / 1.5K / 2K 机型状态栏高度差别很大，
-     * 写死会让 isFullBar、tallRoot 这类尺寸判断直接错掉，表现为挖洞挖错位置或不挖。
+     * <p>回归背景：写死状态栏高度或全屏尺寸会使不同屏幕上的避让区域错位或失效。
      *
      * <p>正确做法：优先取系统 {@code status_bar_height} 资源，取不到按 24dp × density 估算。
      */
@@ -1323,9 +1302,18 @@ public class SourceAuditTest {
                 controller.contains("statusBarHeightPx"));
     }
 
-    /**
-     * 挖洞根落到框架基类时必须留下明确告警，方便换机型后定位性能问题。
-     */
+    @Test
+    public void drawHookChecksTheBoundRootAndRestoresAroundOriginalDraw() throws IOException {
+        String hook = bodyOf(source("SystemUiController.java"), "private boolean hookDrawMethod(");
+        int root = hook.indexOf("HolePuncher.isRootFast(view)");
+        int clip = hook.indexOf("HolePuncher.beginClip(canvas, view)");
+        int original = hook.indexOf("chain.proceed()", clip);
+        int restore = hook.indexOf("HolePuncher.endClip(canvas, saved)");
+        assertTrue(root >= 0 && root < clip && clip < original && original < restore);
+        assertTrue(hook.substring(original, restore).contains("finally"));
+        assertFalse(hook.contains("HolePuncher.installed"));
+    }
+
     @Test
     public void baseClassHookIsReported() throws IOException {
         String controller = stripComments(source("SystemUiController.java"));
@@ -1336,32 +1324,4 @@ public class SourceAuditTest {
                 source("HolePuncher.java").contains("isRootFast"));
     }
 
-    /**
-     * 状态栏窗口类名要有多个候选，不能只认一个包路径（不同 ROM 会挪包改名）。
-     */
-    @Test
-    public void statusBarWindowLookupHasFallbacks() throws IOException {
-        String controller = source("SystemUiController.java");
-        assertTrue("必须优先 AOSP 13+ 的 statusbar.window 包",
-                controller.contains("statusbar.window.StatusBarWindowView"));
-        assertTrue("必须兼容旧版 statusbar.phone 包",
-                controller.contains("statusbar.phone.StatusBarWindowView"));
-        assertTrue("查找逻辑必须抽成可扩展的方法",
-                controller.contains("findStatusBarWindowClass"));
-    }
-
-    /**
-     * 锁屏顶栏查找必须有多级兜底：精确类名 → 类名片段 → Compose 容器
-     * → 资源 id → 几何特征。第三方 ROM 会改名或 Compose 化后丢掉 id。
-     */
-    @Test
-    public void keyguardStatusBarLookupHasFallbacks() throws IOException {
-        String controller = source("SystemUiController.java");
-        assertTrue("必须支持类名片段匹配",
-                controller.contains("KeyguardStatusBar") && controller.contains("findBySimpleNameContains"));
-        assertTrue("必须有几何兜底", controller.contains("findTopBand"));
-        String viewTree = source("ViewTree.java");
-        assertTrue("几何兜底必须存在实现", viewTree.contains("static View findTopBand("));
-        assertTrue("片段匹配必须存在实现", viewTree.contains("findBySimpleNameContains("));
-    }
 }

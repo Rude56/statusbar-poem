@@ -8,8 +8,6 @@ import io.github.rude56.poemstatus.PoemItem
 data class LibraryUiState(
     val listState: LazyListState,
     val marqueeSpeedPx: Int = 120,
-    val showAuthor: Boolean = true,
-    val showSource: Boolean = false,
 
     val poems: List<PoemItem> = emptyList(),
     val visiblePoems: List<PoemItem> = emptyList(),
@@ -23,6 +21,10 @@ data class LibraryUiState(
     val importText: String = "",
     val batchMode: Boolean = false,
     val parsedCount: Int = 0,
+    val importError: String? = null,
+    val importChecking: Boolean = false,
+    val canConfirmImport: Boolean = false,
+    val canPickImportFile: Boolean = true,
 
     val exportVisible: Boolean = false,
 ) {

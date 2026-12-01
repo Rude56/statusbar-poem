@@ -5,6 +5,8 @@ public final class FeatureGuard {
     private final java.util.HashMap<String, Integer> fails = new java.util.HashMap<>();
     private final java.util.HashSet<String> disabled = new java.util.HashSet<>();
     private final java.util.HashMap<String, Integer> probes = new java.util.HashMap<>();
+    /** 已放行的试探 id：成功路径据此解除熔断，按 id 记录避免跨 id 串味。 */
+    private final java.util.HashSet<String> probeGranted = new java.util.HashSet<>();
     interface Reporter {
         void report(String message);
     }
@@ -22,45 +24,27 @@ public final class FeatureGuard {
     public interface Body {
         void run() throws Throwable;
     }
-    public boolean guard(String id, Body body) {
-        if (!admit(id)) {
-            return false;
-        }
-        try {
-            body.run();
-            if (probeGranted) {
-                probeGranted = false;
-                reset(id);
-                report("POEM guard recovered id=" + id);
-            }
-            fails.remove(id);
-            return true;
-        } catch (Throwable t) {
-            probeGranted = false;
-            return recordFailure(id);
-        }
-    }
 
+    /**
+     * 帧内热路径用的守卫：成功时不碰任何 Map（只在 disabled 非空时才有代价），
+     * 失败仍计数并熔断。{@link PowerRegressionTest#guardFastDoesNotTouchMapOnSuccess} 守着这条。
+     */
     public boolean guardFast(String id, Body body) {
-
         if (!disabled.isEmpty() && !admit(id)) {
             return false;
         }
         try {
             body.run();
-
-            if (probeGranted) {
-                probeGranted = false;
+            if (probeGranted.remove(id)) {
                 reset(id);
                 report("POEM guard recovered id=" + id);
             }
             return true;
         } catch (Throwable t) {
-            probeGranted = false;
             return recordFailure(id);
         }
     }
-    private boolean probeGranted;
+
     private boolean admit(String id) {
         if (!disabled.contains(id)) {
             return true;
@@ -72,7 +56,7 @@ public final class FeatureGuard {
             return false;
         }
         probes.put(id, 0);
-        probeGranted = true;
+        probeGranted.add(id);
         report("POEM guard probe id=" + id);
         return true;
     }
@@ -102,12 +86,7 @@ public final class FeatureGuard {
         disabled.remove(id);
         fails.remove(id);
         probes.remove(id);
-    }
-
-    public void resetAll() {
-        disabled.clear();
-        fails.clear();
-        probes.clear();
+        probeGranted.remove(id);
     }
 
     public java.util.Set<String> disabledIds() {

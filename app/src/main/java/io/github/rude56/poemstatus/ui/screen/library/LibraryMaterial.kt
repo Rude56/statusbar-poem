@@ -1,7 +1,7 @@
 package io.github.rude56.poemstatus.ui.screen.library
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -203,9 +203,6 @@ fun LibraryMaterial(
                         PoemRow(
                             marqueeActive = marqueeActive,
                             marqueeSpeedPx = state.marqueeSpeedPx,
-                            showAuthor = state.showAuthor,
-                            showSource = state.showSource,
-
                             modifier = if (dragging) {
                                 Modifier
                             } else {
@@ -265,8 +262,6 @@ private fun PoemRow(
     index: Int,
     marqueeSpeedPx: Int,
     marqueeActive: Boolean,
-    showAuthor: Boolean,
-    showSource: Boolean,
     modifier: Modifier = Modifier,
     dragging: Boolean,
     dragOffsetPx: Float,
@@ -306,8 +301,6 @@ private fun PoemRow(
         onClick = onEdit,
         colors = ListItemDefaults.segmentedColors().copy(containerColor = container),
         headlineContent = {
-            val display = poem.displayText(showAuthor, showSource)
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -320,7 +313,7 @@ private fun PoemRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 MarqueeText(
-                    text = display,
+                    text = poem.text,
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodyLarge.copy(
                         color = if (poem.enabled) MaterialTheme.colorScheme.onSurface
@@ -386,6 +379,7 @@ private fun ImportDialog(
     actions: LibraryActions,
 ) {
     AlertDialog(
+        modifier = Modifier.widthIn(max = 420.dp),
         onDismissRequest = actions.onCloseImport,
         title = {
             Text(
@@ -395,7 +389,7 @@ private fun ImportDialog(
             )
         },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     text = stringResource(
                         if (state.batchMode) R.string.batch_edit_desc else R.string.poem_import_desc,
@@ -406,20 +400,24 @@ private fun ImportDialog(
                 SegmentedTextField(
                     value = state.importText,
                     onValueChange = actions.onImportTextChange,
-
                     noWrapLines = true,
-                    minLines = 4,
+                    minLines = 5,
+                    maxLines = 7,
                     placeholder = { Text(stringResource(R.string.poem_import_hint)) },
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
 
                     if (!state.batchMode) {
-                        TextButton(onClick = actions.onPickImportFile) {
+                        TextButton(onClick = actions.onPickImportFile, enabled = state.canPickImportFile) {
                             Text(stringResource(R.string.poem_import_from_file))
                         }
                     }
-                    if (state.parsedCount > 0) {
+                    if (state.importChecking) {
+                        Text(stringResource(R.string.poem_import_checking), style = MaterialTheme.typography.labelMedium)
+                    } else if (state.importError != null) {
+                        Text(state.importError, color = MaterialTheme.colorScheme.error)
+                    } else if (state.parsedCount > 0) {
                         Spacer(Modifier.width(8.dp))
                         Icon(
                             Icons.Filled.Check,
@@ -438,7 +436,7 @@ private fun ImportDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = actions.onConfirmImport) {
+            TextButton(onClick = actions.onConfirmImport, enabled = state.canConfirmImport) {
                 Text(stringResource(R.string.confirm))
             }
         },
@@ -456,10 +454,11 @@ private fun ExportDialog(
     actions: LibraryActions,
 ) {
     AlertDialog(
+        modifier = Modifier.widthIn(max = 420.dp),
         onDismissRequest = actions.onCloseExport,
         title = { Text(stringResource(R.string.poem_export)) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     text = stringResource(R.string.poem_export_desc),
                     style = MaterialTheme.typography.bodyMedium,
@@ -470,7 +469,8 @@ private fun ExportDialog(
                     onValueChange = {},
                     readOnly = true,
                     noWrapLines = true,
-                    minLines = 4,
+                    minLines = 5,
+                    maxLines = 7,
                 )
             }
         },

@@ -1,64 +1,134 @@
 package io.github.rude56.poemstatus;
 
-/**
- * 调试日志回传通道。
- *
- * <p>SystemUI 跑在 system_app 域，写不了 /data/local/tmp（实测 FileNotFoundException），
- * 也没有任何能被普通 App 读到的目录。所以日志走已经存在的 ContentProvider：
- * SystemUI 把文本 call 过去，provider 在模块自己的进程里写进 filesDir。
- *
- * <p>这样「导出日志」不需要 root，也不需要用户做任何文件操作。
- */
-final class LogSink {
-    private static final long MIN_INTERVAL_MS = 2000L;
-    private static android.content.Context context;
-    private static long lastPushAt;
-    private static String lastPushed;
+import android.net.Uri;
+import android.os.Bundle;
 
-    private LogSink() {
-    }
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** The SystemUI main thread never waits for the provider or formats a final snapshot. */
+final class LogSink {
+    private static final Object STATE_LOCK = new Object();
+    private static volatile android.content.Context context;
+    private static String lastPushed;
+    private static long generation;
+
+    private static final ExecutorService IO = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(2), r -> {
+                Thread t = new Thread(r, "poem-log-sink");
+                t.setDaemon(true);
+                return t;
+            });
+    private static final AtomicBoolean BUSY = new AtomicBoolean(false);
+
+    private LogSink() {}
 
     static void init(android.content.Context ctx) {
         if (ctx != null) {
-            context = ctx.getApplicationContext() == null ? ctx : ctx.getApplicationContext();
+            android.content.Context app = ctx.getApplicationContext();
+            context = app == null ? ctx : app;
         }
     }
 
-    /** 把当前环形缓冲推给模块进程；调试关闭时什么都不做。 */
-    static void flushIfDebug() {
-        if (!Log.debug()) {
-            return;
+    static boolean flushIfDebug(String foregroundSummary) {
+        if (!Log.debug()) return true;
+        var ctx = context;
+        if (ctx == null) return false;
+        final long epoch;
+        final String session;
+        synchronized (STATE_LOCK) {
+            if (!BUSY.compareAndSet(false, true)) return false;
+            epoch = generation;
+            session = Log.recording();
         }
-        android.content.Context ctx = context;
-        if (ctx == null) {
-            return;
-        }
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastPushAt < MIN_INTERVAL_MS) {
-            return;
-        }
-        String text = Log.dump();
-        if (text.isEmpty() || text.equals(lastPushed)) {
-            return;
-        }
-        lastPushAt = now;
-        lastPushed = text;
         try {
-            android.os.Bundle extras = new android.os.Bundle();
-            extras.putString("token", FeatureAudit.PROVIDER_TOKEN);
-            extras.putString("text", text);
-            ctx.getContentResolver().call(
-                    android.net.Uri.parse("content://" + FeatureAudit.PROVIDER_AUTHORITY),
-                    FeatureAudit.PROVIDER_LOG_METHOD, null, extras);
-        } catch (Throwable t) {
-            android.util.Log.w(FeatureAudit.TAG, "POEM log push failed: "
-                    + t.getClass().getSimpleName());
+            IO.execute(() -> {
+                try {
+                    push(ctx, epoch, session, foregroundSummary);
+                } catch (RuntimeException ignored) {
+                    Log.deliveryFailed(session);
+                } finally {
+                    BUSY.set(false);
+                }
+            });
+            return true;
+        } catch (RuntimeException ignored) {
+            BUSY.set(false);
+            return false;
         }
     }
 
-    /** 清掉限频状态，下次立即回传。 */
+    private static void push(android.content.Context ctx, long epoch, String session, String foregroundSummary) {
+        if (!Log.debug()) return;
+        String text = Log.snapshot().text();
+        if (!text.isEmpty() && !foregroundSummary.isEmpty()) text += "\n\n" + foregroundSummary;
+        var resolver = ctx.getContentResolver();
+        synchronized (STATE_LOCK) {
+            if (epoch != generation || !Log.debug() || !session.equals(Log.recording())
+                    || text.isEmpty() || text.equals(lastPushed)) return;
+        }
+        if (send(resolver, session, text, false)) {
+            synchronized (STATE_LOCK) {
+                if (epoch == generation && Log.debug()) lastPushed = text;
+            }
+        } else {
+            Log.deliveryFailed(session);
+        }
+    }
+
+    static void finish(String session, Log.Snapshot snapshot) {
+        var ctx = context;
+        if (ctx == null) return;
+        try {
+            IO.execute(() -> {
+                try {
+                    send(ctx.getContentResolver(), session, snapshot.text(), true);
+                } catch (RuntimeException ignored) {
+                    // Export can still use the last synchronized copy.
+                }
+            });
+        } catch (RuntimeException ignored) {
+            // Keep the worker bounded during rapid recording changes.
+        }
+    }
+
+    private static boolean send(android.content.ContentResolver resolver, String session, String text, boolean complete) {
+        Bundle extras = new Bundle();
+        extras.putString("token", FeatureAudit.PROVIDER_TOKEN);
+        extras.putString("session", session);
+        extras.putString("text", text);
+        extras.putBoolean("complete", complete);
+        try {
+            Bundle result = resolver.call(Uri.parse("content://" + FeatureAudit.PROVIDER_AUTHORITY),
+                    FeatureAudit.PROVIDER_LOG_METHOD, null, extras);
+            return result != null && result.getBoolean("accepted");
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    static void exportSnapshot(android.os.Messenger reply, Log.Snapshot snapshot, String counters) {
+        try {
+            IO.execute(() -> {
+                Bundle data = new Bundle();
+                data.putString("text", snapshot.text() + "\n\n" + counters);
+                data.putInt("count", snapshot.lines().length);
+                data.putLong("omitted", snapshot.overwritten());
+                data.putLong("processStart", android.os.Process.getStartElapsedRealtime());
+                LogExportChannel.reply(reply, data);
+            });
+        } catch (java.util.concurrent.RejectedExecutionException busy) {
+            LogExportChannel.reply(reply, null);
+        }
+    }
+
     static void reset() {
-        lastPushAt = 0L;
-        lastPushed = null;
+        synchronized (STATE_LOCK) {
+            lastPushed = null;
+            generation++;
+        }
     }
 }

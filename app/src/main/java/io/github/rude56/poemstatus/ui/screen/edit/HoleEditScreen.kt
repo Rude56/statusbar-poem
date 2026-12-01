@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import io.github.rude56.poemstatus.AppState
@@ -26,6 +27,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun HoleEditScreen(slot: Int?) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val navigator = LocalNavigator.current
     val scope = rememberCoroutineScope()
     val onDone: () -> Unit = { navigator.pop() }
@@ -77,7 +79,7 @@ fun HoleEditScreen(slot: Int?) {
 
         val clash = HoleRects.firstOverlap(holes, l, r, slotForColor)
         if (clash != null) {
-            error = context.getString(
+            error = resources.getString(
                 R.string.hole_overlap,
                 clash.slot + 1,
                 clash.left,

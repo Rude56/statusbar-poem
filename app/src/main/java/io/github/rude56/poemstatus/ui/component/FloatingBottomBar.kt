@@ -1,3 +1,5 @@
+// Adapted from compose-miuix-ui example (IosLiquidGlassNavigationBar) — Apache 2.0.
+
 package io.github.rude56.poemstatus.ui.component
 
 import androidx.compose.animation.core.Animatable
@@ -170,21 +172,56 @@ fun RowScope.FloatingBottomBarItem(
     )
 }
 
+internal class FloatingBarSurface(val color: Color, val dark: Boolean, private val edge: Highlight?) {
+    val isGlass get() = edge != null
+
+    fun layer(backdrop: Backdrop, press: () -> Float = { 0f }): Modifier {
+        val shadow = Modifier.dropShadow(CircleShape, Shadow(radius = 10.dp, color = Color.Black, alpha = if (dark) 0.2f else 0.1f))
+        val highlight = edge ?: return shadow.background(color, CircleShape)
+        return shadow.drawBackdrop(
+            backdrop = backdrop,
+            shape = { CircleShape },
+            effects = {
+                vibrancy()
+                blur(4.dp.toPx(), 4.dp.toPx())
+                lens(refractionHeight = 24.dp.toPx(), refractionAmount = 24.dp.toPx())
+            },
+            highlight = { highlight },
+            layerBlock = {
+                val scale = lerp(1f, 1f + 16.dp.toPx() / size.width.coerceAtLeast(1f), press())
+                scaleX = scale
+                scaleY = scale
+            },
+            onDrawSurface = { drawRect(color) },
+        )
+    }
+}
+
 @Composable
-fun FloatingBottomBar(
+internal fun rememberFloatingBarSurface(glass: Boolean): FloatingBarSurface {
+    val dark = isInDarkTheme()
+    val color = MiuixTheme.colorScheme.surfaceContainer
+    val edge = if (glass) rememberGravityRotatedHighlight(iosIndicatorSpecular, -45f) else null
+    return remember(color, dark, edge) {
+        FloatingBarSurface(if (glass) color.copy(alpha = 0.4f) else color, dark, edge?.copy(alpha = 0.75f))
+    }
+}
+
+@Composable
+internal fun FloatingBottomBar(
     modifier: Modifier = Modifier,
     selectedIndex: () -> Int,
     onSelected: (index: Int) -> Unit,
     backdrop: Backdrop,
     tabsCount: Int,
-    isBlurEnabled: Boolean = true,
+    surface: FloatingBarSurface,
     content: @Composable RowScope.() -> Unit
 ) {
-    val isInDark = isInDarkTheme()
+    val isBlurEnabled = surface.isGlass
+    val isInDark = surface.dark
     val pillShape = remember { CircleShape }
     val accentColor = MiuixTheme.colorScheme.primary
-    val surfaceContainer = MiuixTheme.colorScheme.surfaceContainer
-    val containerColor = if (isBlurEnabled) surfaceContainer.copy(0.4f) else surfaceContainer
+    val containerColor = surface.color
 
     val tabsBackdrop = rememberLayerBackdrop()
     val density = LocalDensity.current
@@ -283,8 +320,6 @@ fun FloatingBottomBar(
         )
     }
 
-    val baseHighlight = rememberGravityRotatedHighlight(iosIndicatorSpecular, extraDegrees = -45f)
-    val pillHighlight = rememberGravityRotatedHighlight(iosIndicatorSpecular, extraDegrees = 90f)
 
     val combinedBackdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop)
 
@@ -300,44 +335,11 @@ fun FloatingBottomBar(
                     tabWidthPx = (contentWidthPx / tabsCount).coerceAtLeast(0f)
                 }
                 .graphicsLayer { translationX = panelOffset }
-                .dropShadow(
-                    shape = pillShape,
-                    shadow = Shadow(
-                        radius = 10.dp,
-                        color = Color.Black,
-                        alpha = if (isInDark) 0.2f else 0.1f,
-                    ),
-                )
+                .then(surface.layer(backdrop) { dampedDragAnimation.pressProgress })
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {}
-                )
-                .then(
-                    if (isBlurEnabled) {
-                        Modifier.drawBackdrop(
-                            backdrop = backdrop,
-                            shape = { pillShape },
-                            effects = {
-                                vibrancy()
-                                blur(4.dp.toPx(), 4.dp.toPx())
-                                lens(
-                                    refractionHeight = 24.dp.toPx(),
-                                    refractionAmount = 24.dp.toPx(),
-                                )
-                            },
-                            highlight = { baseHighlight.copy(alpha = 0.75f) },
-                            layerBlock = {
-                                val width = size.width.coerceAtLeast(1f)
-                                val s = lerp(1f, 1f + 16.dp.toPx() / width, dampedDragAnimation.pressProgress)
-                                scaleX = s
-                                scaleY = s
-                            },
-                            onDrawSurface = { drawRect(containerColor) },
-                        )
-                    } else {
-                        Modifier.background(containerColor, pillShape)
-                    }
                 )
                 .then(if (isBlurEnabled) interactiveHighlight.modifier else Modifier)
                 .height(64.dp)
@@ -384,6 +386,7 @@ fun FloatingBottomBar(
         if (tabWidthPx > 0f) {
             val tabWidthDp = with(density) { tabWidthPx.toDp() }
             if (isBlurEnabled) {
+                val pillHighlight = rememberGravityRotatedHighlight(iosIndicatorSpecular, extraDegrees = 90f)
                 Box(
                     Modifier
                         .padding(horizontal = 4.dp)

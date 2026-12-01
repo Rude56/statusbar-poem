@@ -7,16 +7,16 @@
 
 - 仅注入 `com.android.systemui`，静态作用域，不需要也不能勾选其他应用
 - 不申请联网权限，全部离线
-- Android 13（API 33）及以上
+- 最低可安装系统：Android 13（API 33）；安装成功不代表当前系统的状态栏一定适配。
 
 ## 安装
 
-需要 Root 与 LSPosed。
+要在状态栏显示古诗，还需要已启用的 LSPosed 等 Modern Xposed 框架。模块声明最低框架 API 101，目标 API 102；不支持 Legacy 入口。
 
 1. 安装 APK
 2. 在 LSPosed 中启用本模块（作用域已固定为「系统界面」，那一栏是只读的）
-3. 重启系统界面：App → 设置 → 维护 →「重启系统界面」（需 root 授权），或直接重启手机
-4. 打开 App，开启总开关
+3. 打开 App → 首页 → 点模块状态卡片 →「重启系统界面」。这个按钮需要给 App 授予 root 权限；也可以直接重启手机，不必给 App 授权。
+4. 打开 App，确认「显示古诗」已开启。
 
 装完或更新模块后必须重启一次系统界面，否则跑的还是旧代码；之后改设置即时生效。
 
@@ -37,4 +37,6 @@
 
 ## 许可
 
-[MIT](LICENSE)
+Copyright (C) 2026 Rude56.
+
+本项目以 [GNU General Public License v3.0](LICENSE)发布。第三方代码的版权与许可声明见 `app/src/main/assets/licenses/`。

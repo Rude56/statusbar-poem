@@ -62,7 +62,6 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
-import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.TabRow
 import top.yukonga.miuix.kmp.basic.Text
@@ -322,27 +321,18 @@ fun AppearanceMiuix(
                             .padding(top = 12.dp)
                             .fillMaxWidth(),
                     ) {
-                        Column(Modifier.padding(16.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                        ArrowPreference(
+                            title = stringResource(R.string.settings_page_scale),
+                            endActions = {
                                 Text(
-                                    text = stringResource(R.string.settings_page_scale),
-                                    fontSize = top.yukonga.miuix.kmp.theme.MiuixTheme.textStyles.headline1.fontSize,
-                                    color = colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = "${(state.pageScale * 100).toInt()}%",
-                                    fontSize = top.yukonga.miuix.kmp.theme.MiuixTheme.textStyles.body2.fontSize,
+                                    text = stringResource(R.string.settings_scale_percent, state.pageScalePercent),
                                     color = colorScheme.onSurfaceVariantSummary,
+                                    fontSize = top.yukonga.miuix.kmp.theme.MiuixTheme.textStyles.body2.fontSize,
+                                    modifier = Modifier.padding(end = 8.dp),
                                 )
-                            }
-                            Slider(
-                                value = state.pageScale,
-                                onValueChange = actions.onSetPageScale,
-                                valueRange = 0.8f..1.1f,
-                                modifier = Modifier.padding(top = 8.dp),
-                            )
-                        }
+                            },
+                            onClick = actions.onEditPageScale,
+                        )
                     }
 
                     Spacer(Modifier.height(24.dp))

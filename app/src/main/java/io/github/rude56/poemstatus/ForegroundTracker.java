@@ -5,172 +5,92 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 final class ForegroundTracker {
-    private static final long FALLBACK_POLL_MS = 5000L;
-    private static final long MIN_REFRESH_GAP_MS = 400L;
-    interface Listener {
-        void onForegroundChanged(String packageName);
-    }
-    private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "poem-fg");
-        t.setDaemon(true);
-        return t;
-    });
-    private static final AtomicBoolean BUSY = new AtomicBoolean(false);
+    // A timed-out IPC may still be stuck; limit concurrent probes and do not queue them.
+    private static final ThreadPoolExecutor IO = new ThreadPoolExecutor(
+            0, 2, 60L, TimeUnit.SECONDS, new SynchronousQueue<>(), r -> {
+                Thread thread = new Thread(r, "poem-fg");
+                thread.setDaemon(true);
+                return thread;
+            });
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Context context;
-    private final Listener listener;
-
-    private String current = "";
-    private long lastRefreshAt;
-    private boolean registered;
-
+    private final ForegroundMonitor monitor;
+    private final AtomicBoolean reportedEmpty = new AtomicBoolean();
+    private final AtomicBoolean eventQueued = new AtomicBoolean();
+    private volatile boolean tracking;
     private boolean registrationAttempted;
-    private boolean fallback;
-    private Object listenerProxy;
+    private final Runnable taskChanged = this::dispatchTaskChanged;
 
-    private boolean reportedEmpty;
-
-    private boolean polling;
-
-    private boolean pendingRefresh;
-
-    private boolean whitelistActive;
-
-    private boolean screenInteractive = true;
-
-    private boolean moduleEnabled;
-
-    private final Runnable refreshRunnable = new Runnable() {
-        @Override
-        public void run() {
-            if (isTrackingNeeded()) {
-                refreshAsync();
-            }
-        }
-    };
-    private final Runnable pollRunnable = new Runnable() {
-        @Override
-        public void run() {
-            if (!isTrackingNeeded()) {
-                polling = false;
-                return;
-            }
-            refreshAsync();
-            main.postDelayed(this, FALLBACK_POLL_MS);
-        }
-    };
-
-    ForegroundTracker(Context ctx, Listener l) {
-        this.context = ctx;
-        this.listener = l;
+    ForegroundTracker(Context context, Consumer<String> changed) {
+        this.context = context;
+        monitor = new ForegroundMonitor(new ForegroundMonitor.Scheduler() {
+            @Override public long now() { return SystemClock.uptimeMillis(); }
+            @Override public void post(Runnable action, long delayMs) { main.postDelayed(action, delayMs); }
+            @Override public void cancel(Runnable action) { main.removeCallbacks(action); }
+        }, this::queryAsync, changed);
     }
 
     String current() {
-        return current;
+        return monitor.current();
     }
 
-    private void ensureListenerRegistered() {
-        if (registrationAttempted || !isTrackingNeeded()) {
-            return;
-        }
-        registrationAttempted = true;
-        registered = tryRegisterTaskStackListener();
-        fallback = !registered;
-        if (!registered) {
-            Log.diag("CONF push=off fallback=poll reason=task-listener");
-        }
+    void setMeasuring(boolean enabled) {
+        monitor.setMeasuring(enabled);
     }
 
-    void setPolling(boolean active) {
-        main.removeCallbacks(pollRunnable);
-        polling = active;
-        if (active) {
-            main.postDelayed(pollRunnable, FALLBACK_POLL_MS);
-        }
-    }
-    void syncPolling(boolean screenInteractive) {
-        this.screenInteractive = screenInteractive;
-        ensureListenerRegistered();
-        updatePolling();
-        if (isTrackingNeeded()) {
-            refreshAsync();
-        }
+    String diagnosticSummary() {
+        return monitor.diagnosticSummary();
     }
 
-    void updateConfig(boolean whitelistActive, boolean moduleEnabled) {
-        this.whitelistActive = whitelistActive;
-        this.moduleEnabled = moduleEnabled;
-        ensureListenerRegistered();
-        updatePolling();
-        if (isTrackingNeeded()) {
-            refreshAsync();
+    void updateState(boolean enabled, boolean hasWhitelist, boolean interactive) {
+        boolean needed = ForegroundMonitor.shouldTrack(enabled, hasWhitelist, interactive);
+        if (needed == tracking) return;
+        tracking = needed;
+        if (needed && !registrationAttempted) {
+            registrationAttempted = true;
+            tryRegisterTaskStackListener();
         }
-    }
-    private boolean isTrackingNeeded() {
-        return moduleEnabled && whitelistActive && screenInteractive;
-    }
-
-    private void updatePolling() {
-        setPolling(isTrackingNeeded());
+        if (!needed) {
+            main.removeCallbacks(taskChanged);
+            eventQueued.set(false);
+        }
+        monitor.setActive(needed);
     }
 
-    void refreshAsync() {
-        if (!isTrackingNeeded() || pendingRefresh) {
-            return;
-        }
-        long now = System.currentTimeMillis();
-        long wait = MIN_REFRESH_GAP_MS - (now - lastRefreshAt);
-        if (wait > 0) {
+    private void dispatchTaskChanged() {
+        eventQueued.set(false);
+        monitor.taskChanged();
+    }
 
-            pendingRefresh = true;
-            main.postDelayed(() -> {
-                pendingRefresh = false;
-                refreshAsync();
-            }, wait);
-            return;
-        }
-        lastRefreshAt = now;
-        if (!BUSY.compareAndSet(false, true)) {
-            pendingRefresh = true;
-            main.postDelayed(() -> {
-                pendingRefresh = false;
-                refreshAsync();
-            }, MIN_REFRESH_GAP_MS);
-            return;
-        }
-        IO.execute(() -> {
-            String pkg = null;
-            try {
-                pkg = topPackage();
-            } catch (Throwable ignored) {
-
-            } finally {
-                BUSY.set(false);
-            }
-            final String result = pkg;
-            if (result == null || result.isEmpty()) {
-                return;
-            }
-            main.post(() -> {
-                if (!isTrackingNeeded() || result.equals(current)) {
-                    return;
+    private void queryAsync(Consumer<String> result) {
+        try {
+            IO.execute(() -> {
+                String pkg = "";
+                try {
+                    pkg = topPackage();
+                } catch (RuntimeException ignored) {
                 }
-                current = result;
-                if (listener != null) {
-                    listener.onForegroundChanged(result);
-                }
+                String resolved = pkg;
+                main.post(() -> result.accept(resolved));
             });
-        });
+        } catch (RejectedExecutionException ignored) {
+            result.accept("");
+        }
     }
 
     private String topPackage() {
@@ -182,8 +102,7 @@ final class ForegroundTracker {
         if (!pkg.isEmpty()) {
             return pkg;
         }
-        if (!reportedEmpty) {
-            reportedEmpty = true;
+        if (reportedEmpty.compareAndSet(false, true)) {
             Log.w("CONF foreground unresolved (whitelist will not work)");
         }
         return "";
@@ -195,9 +114,9 @@ final class ForegroundTracker {
             return "";
         }
 
-        for (String m : new String[]{"getFocusedRootTaskInfo", "getFocusedTaskInfo"}) {
+        for (Method m : focusedMethods(service)) {
             try {
-                Object info = service.getClass().getMethod(m).invoke(service);
+                Object info = m.invoke(service);
                 String p = packageOf(info);
                 if (!p.isEmpty()) {
                     return p;
@@ -269,6 +188,25 @@ final class ForegroundTracker {
             }
         }
         return null;
+    }
+
+    private static volatile Method[] focusedMethodsCache;
+
+    private static Method[] focusedMethods(Object service) {
+        Method[] cached = focusedMethodsCache;
+        if (cached != null) {
+            return cached;
+        }
+        List<Method> found = new java.util.ArrayList<>(2);
+        for (Method m : service.getClass().getMethods()) {
+            String n = m.getName();
+            if ("getFocusedRootTaskInfo".equals(n) || "getFocusedTaskInfo".equals(n)) {
+                found.add(m);
+            }
+        }
+        Method[] arr = found.toArray(new Method[0]);
+        focusedMethodsCache = arr;
+        return arr;
     }
 
     private static Method[] taskMethodsCache;
@@ -375,44 +313,29 @@ final class ForegroundTracker {
         return "";
     }
 
-    private boolean tryRegisterTaskStackListener() {
+    private void tryRegisterTaskStackListener() {
         try {
-            Class<?> atm = Class.forName("android.app.ActivityTaskManager");
-            Method getService = atm.getMethod("getService");
-            final Object service = getService.invoke(null);
-            if (service == null) {
-                return false;
-            }
-            Class<?> listenerCls = Class.forName("android.app.ITaskStackListener");
-            Object proxy = Proxy.newProxyInstance(listenerCls.getClassLoader(),
-                    new Class<?>[]{listenerCls}, (p, method, args) -> {
-                        String name = method.getName();
-                        boolean foregroundEvent = name.startsWith("onTaskStackChanged")
-                                || name.startsWith("onTaskCreated")
-                                || name.startsWith("onTaskFocusChanged")
-                                || name.startsWith("onActivityFocusChanged")
-                                || name.startsWith("onTaskMovedToFront");
-                        if (foregroundEvent && isTrackingNeeded()) {
-                            Log.d("CONF fg-event=" + name);
-                            main.removeCallbacks(refreshRunnable);
-                            main.postDelayed(refreshRunnable, 250L);
-                        }
-                        Class<?> rt = method.getReturnType();
-                        if (rt == boolean.class) {
-                            return false;
-                        }
-                        if (rt == int.class) {
-                            return 0;
-                        }
-                        return null;
-                    });
-            Method register = service.getClass().getMethod("registerTaskStackListener", listenerCls);
-            register.invoke(service, proxy);
-            listenerProxy = proxy;
-            Log.diag("CONF task-listener=on");
-            return true;
-        } catch (Throwable t) {
-            return false;
+            // SystemUI owns the real Binder listener; this proxy is only a local subscriber.
+            ClassLoader loader = context.getClassLoader();
+            String prefix = "com.android.systemui.shared.system.";
+            Class<?> listeners = Class.forName(prefix + "TaskStackChangeListeners", false, loader);
+            Class<?> listener = Class.forName(prefix + "TaskStackChangeListener", false, loader);
+            Object registry = listeners.getMethod("getInstance").invoke(null);
+            Object proxy = Proxy.newProxyInstance(loader, new Class<?>[]{listener}, (self, method, args) -> {
+                switch (method.getName()) {
+                    case "equals": return self == args[0];
+                    case "hashCode": return System.identityHashCode(self);
+                    case "toString": return "PoemForegroundListener";
+                    case "onTaskStackChanged", "onTaskMovedToFront", "onTaskFocusChanged", "onActivityFocusChanged":
+                        if (tracking && eventQueued.compareAndSet(false, true)) main.post(taskChanged);
+                        break;
+                    default: break;
+                }
+                return null;
+            });
+            listeners.getMethod("registerTaskStackListener", listener).invoke(registry, proxy);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+            Log.diag("CONF task listener unavailable; polling fallback");
         }
     }
 }

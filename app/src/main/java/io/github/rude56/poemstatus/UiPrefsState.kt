@@ -11,6 +11,7 @@ data class UiPrefsState(
     val enableBlur: Boolean,
     val enableFloatingBottomBar: Boolean,
     val enableFloatingBottomBarBlur: Boolean,
+    val enablePredictiveBack: Boolean,
     val enableSwipeDismiss: Boolean,
     val pageScale: Float,
 )

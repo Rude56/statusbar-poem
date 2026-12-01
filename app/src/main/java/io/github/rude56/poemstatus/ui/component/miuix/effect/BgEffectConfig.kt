@@ -1,3 +1,5 @@
+// Mirrored from compose-miuix-ui example.
+
 package io.github.rude56.poemstatus.ui.component.miuix.effect
 
 internal object BgEffectConfig {

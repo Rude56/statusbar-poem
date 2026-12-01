@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.rude56.poemstatus.AppState
 import io.github.rude56.poemstatus.HoleRects
+import io.github.rude56.poemstatus.PoemConfig
 import io.github.rude56.poemstatus.PoemLibrary
 import io.github.rude56.poemstatus.app
 import io.github.rude56.poemstatus.data.repository.SettingsRepository
@@ -49,15 +50,11 @@ class SettingsViewModel(
                     speedPx = cfg.speedPx,
                     clockSeconds = cfg.clockSeconds,
                     randomOrder = PoemLibrary.ORDER_RANDOM.equals(cfg.orderMode),
-                    showAuthor = cfg.showAuthor,
-                    showSource = cfg.showSource,
                     bobEnabled = cfg.bobEnabled,
                     landscapePause = cfg.landscapePause,
                     lockscreenPause = cfg.lockscreenPause,
-                    debugLog = cfg.debugLog,
 
                     holeCount = holes.size,
-                    whitelistCount = cfg.whitelist.size,
                 )
             }
         }
@@ -164,66 +161,27 @@ class SettingsViewModel(
         _uiState.update { it.copy(pageScale = scale) }
     }
 
-    fun setSpeed(px: Int) {
-        val next = AppState.config.value.copy()
-        next.speedPx = px
+    private fun updateModuleConfig(change: PoemConfig.() -> Unit) {
+        val next = AppState.config.value.copy().apply(change)
         AppState.persist(app, next)
-        _uiState.update { it.copy(speedPx = px) }
+        _uiState.update {
+            it.copy(
+                speedPx = next.speedPx,
+                clockSeconds = next.clockSeconds,
+                randomOrder = next.orderMode == PoemLibrary.ORDER_RANDOM,
+                bobEnabled = next.bobEnabled,
+                landscapePause = next.landscapePause,
+                lockscreenPause = next.lockscreenPause,
+            )
+        }
     }
 
-    fun setClock(seconds: Int) {
-        val next = AppState.config.value.copy()
-        next.clockSeconds = seconds
-        AppState.persist(app, next)
-        _uiState.update { it.copy(clockSeconds = seconds) }
+    fun setSpeed(px: Int) = updateModuleConfig { speedPx = px }
+    fun setClock(seconds: Int) = updateModuleConfig { clockSeconds = seconds }
+    fun setRandomOrder(random: Boolean) = updateModuleConfig {
+        orderMode = if (random) PoemLibrary.ORDER_RANDOM else PoemLibrary.ORDER_SEQUENTIAL
     }
-
-    fun setRandomOrder(random: Boolean) {
-        val next = AppState.config.value.copy()
-        next.orderMode = if (random) PoemLibrary.ORDER_RANDOM else PoemLibrary.ORDER_SEQUENTIAL
-        AppState.persist(app, next)
-        _uiState.update { it.copy(randomOrder = random) }
-    }
-
-    fun setShowAuthor(show: Boolean) {
-        val next = AppState.config.value.copy()
-        next.showAuthor = show
-        AppState.persist(app, next)
-        _uiState.update { it.copy(showAuthor = show) }
-    }
-
-    fun setShowSource(show: Boolean) {
-        val next = AppState.config.value.copy()
-        next.showSource = show
-        AppState.persist(app, next)
-        _uiState.update { it.copy(showSource = show) }
-    }
-
-    fun setBob(enabled: Boolean) {
-        val next = AppState.config.value.copy()
-        next.bobEnabled = enabled
-        AppState.persist(app, next)
-        _uiState.update { it.copy(bobEnabled = enabled) }
-    }
-
-    fun setLandscapePause(pause: Boolean) {
-        val next = AppState.config.value.copy()
-        next.landscapePause = pause
-        AppState.persist(app, next)
-        _uiState.update { it.copy(landscapePause = pause) }
-    }
-
-    fun setLockscreenPause(pause: Boolean) {
-        val next = AppState.config.value.copy()
-        next.lockscreenPause = pause
-        AppState.persist(app, next)
-        _uiState.update { it.copy(lockscreenPause = pause) }
-    }
-
-    fun setDebugLog(on: Boolean) {
-        val next = AppState.config.value.copy()
-        next.debugLog = on
-        AppState.persist(app, next)
-        _uiState.update { it.copy(debugLog = on) }
-    }
+    fun setBob(enabled: Boolean) = updateModuleConfig { bobEnabled = enabled }
+    fun setLandscapePause(pause: Boolean) = updateModuleConfig { landscapePause = pause }
+    fun setLockscreenPause(pause: Boolean) = updateModuleConfig { lockscreenPause = pause }
 }

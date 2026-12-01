@@ -3,8 +3,6 @@ package io.github.rude56.poemstatus;
 import android.content.Context;
 import android.content.SharedPreferences;
 
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -16,73 +14,118 @@ public final class ConfigStore {
     }
 
     public static PoemConfig load(Context ctx) {
-        SharedPreferences sp = prefs(ctx);
-        PoemConfig c = new PoemConfig();
-        c.enabled = sp.getBoolean(ConfigKeys.ENABLED, false);
-        c.speedPx = sp.getInt(ConfigKeys.SPEED_PX, PoemConfig.SPEED_DEFAULT);
-        c.clockSeconds = sp.getInt(ConfigKeys.CLOCK_SECONDS, PoemConfig.CLOCK_DEFAULT);
-        c.showAuthor = sp.getBoolean(ConfigKeys.SHOW_AUTHOR, true);
-        c.showSource = sp.getBoolean(ConfigKeys.SHOW_SOURCE, true);
-        c.bobEnabled = sp.getBoolean(ConfigKeys.BOB_ENABLED, false);
-        c.landscapePause = sp.getBoolean(ConfigKeys.LANDSCAPE_PAUSE, true);
-        c.lockscreenPause = sp.getBoolean(ConfigKeys.LOCKSCREEN_PAUSE, true);
-        c.orderMode = sp.getString(ConfigKeys.ORDER_MODE, PoemLibrary.ORDER_SEQUENTIAL);
-        c.poemsJson = sp.getString(ConfigKeys.POEMS_JSON, "");
-        c.poemsSeeded = sp.getBoolean(ConfigKeys.POEMS_SEEDED, false);
-        c.holesJson = sp.getString(ConfigKeys.HOLES_JSON, "");
-        c.configRevision = sp.getLong(ConfigKeys.CONFIG_REVISION, 0L);
-        c.debugLog = sp.getBoolean(ConfigKeys.DEBUG_LOG, false);
-        c.whitelist = new ArrayList<>();
-        String wl = sp.getString(ConfigKeys.WHITELIST, "");
-        if (wl != null && !wl.isEmpty()) {
-            c.whitelist = ConfigCodec.parseWhitelist(wl);
-        }
-        if (!c.poemsSeeded) {
-            c.poemsJson = PoemLibrary.defaultsJson();
-            c.poemsSeeded = true;
-            save(ctx, c, false);
-        }
-
-        c.whitelistSeeded = sp.getBoolean(ConfigKeys.WHITELIST_SEEDED, false);
-        if (!c.whitelistSeeded) {
-            c.whitelist = new ArrayList<>(Arrays.asList(PoemConfig.WHITELIST_DEFAULTS));
-            c.whitelistSeeded = true;
-            save(ctx, c, false);
-        }
-        return c.normalized();
+        return load(prefs(ctx));
     }
 
-    public static void save(Context ctx, PoemConfig c, boolean bumpRevision) {
+    public static synchronized boolean usesNewInstallDefaults(Context ctx) {
+        return usesNewInstallDefaults(prefs(ctx).getAll());
+    }
+
+    private static boolean usesNewInstallDefaults(Map<String, ?> saved) {
+        return value(saved, ConfigKeys.NEW_INSTALL_DEFAULTS, saved.isEmpty());
+    }
+
+    static synchronized PoemConfig load(SharedPreferences sp) {
+        Map<String, ?> saved = sp.getAll();
+        boolean initialize = !saved.containsKey(ConfigKeys.NEW_INSTALL_DEFAULTS);
+        boolean newInstall = usesNewInstallDefaults(saved);
+        PoemConfig c = new PoemConfig();
+        c.enabled = value(saved, ConfigKeys.ENABLED, initialize && newInstall);
+        c.speedPx = value(saved, ConfigKeys.SPEED_PX, c.speedPx);
+        c.clockSeconds = value(saved, ConfigKeys.CLOCK_SECONDS, c.clockSeconds);
+        c.bobEnabled = value(saved, ConfigKeys.BOB_ENABLED, initialize && newInstall);
+        c.landscapePause = value(saved, ConfigKeys.LANDSCAPE_PAUSE, c.landscapePause);
+        c.lockscreenPause = value(saved, ConfigKeys.LOCKSCREEN_PAUSE, c.lockscreenPause);
+        c.orderMode = value(saved, ConfigKeys.ORDER_MODE, c.orderMode);
+        c.poemsJson = value(saved, ConfigKeys.POEMS_JSON, "");
+        c.holesJson = value(saved, ConfigKeys.HOLES_JSON, "");
+        c.configRevision = value(saved, ConfigKeys.CONFIG_REVISION, 0L);
+        c.debugSession = value(saved, ConfigKeys.DEBUG_SESSION, "");
+        if (!DebugLogStore.isSessionId(c.debugSession)) c.debugSession = "";
+        c.debugLog = !c.debugSession.isEmpty() && value(saved, ConfigKeys.DEBUG_LOG, c.debugLog);
+        c.whitelist = ConfigCodec.parseWhitelist(value(saved, ConfigKeys.WHITELIST, ""));
+
+        if (initialize && !saved.containsKey(ConfigKeys.POEMS_JSON)
+                && !value(saved, ConfigKeys.POEMS_SEEDED, false)) {
+            c.poemsJson = PoemLibrary.defaultsJson();
+        }
+        if (initialize && !saved.containsKey(ConfigKeys.WHITELIST)
+                && !value(saved, ConfigKeys.WHITELIST_SEEDED, false)) {
+            c.whitelist = newInstall ? List.of("org.lsposed.manager")
+                    : List.of("me.weishu.kernelsu", "org.lsposed.manager");
+        }
+        c.poemsSeeded = true;
+        c.whitelistSeeded = true;
+        c.normalized();
+        if (initialize) {
+            // Persist even untouched defaults so later app updates cannot change them.
+            SharedPreferences.Editor editor = sp.edit();
+            writeConfig(editor, c, saved);
+            editor.putBoolean(ConfigKeys.NEW_INSTALL_DEFAULTS, newInstall).apply();
+        }
+        return c;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T value(Map<String, ?> saved, String key, T fallback) {
+        Object value = saved.get(key);
+        return fallback.getClass().isInstance(value) ? (T) value : fallback;
+    }
+
+    public static synchronized void save(Context ctx, PoemConfig c, boolean bumpRevision) {
         if (c == null) {
             return;
         }
         c.normalized();
-        if (bumpRevision) {
-            c.configRevision = c.configRevision + 1;
-        }
         SharedPreferences sp = prefs(ctx);
-        SharedPreferences.Editor e = sp.edit();
-        e.putBoolean(ConfigKeys.ENABLED, c.enabled);
-        e.putInt(ConfigKeys.SPEED_PX, c.speedPx);
-        e.putInt(ConfigKeys.CLOCK_SECONDS, c.clockSeconds);
-        e.putBoolean(ConfigKeys.SHOW_AUTHOR, c.showAuthor);
-        e.putBoolean(ConfigKeys.SHOW_SOURCE, c.showSource);
-        e.putBoolean(ConfigKeys.BOB_ENABLED, c.bobEnabled);
-        e.putBoolean(ConfigKeys.LANDSCAPE_PAUSE, c.landscapePause);
-        e.putBoolean(ConfigKeys.LOCKSCREEN_PAUSE, c.lockscreenPause);
-        e.putString(ConfigKeys.ORDER_MODE, c.orderMode);
-        e.putString(ConfigKeys.WHITELIST, ConfigCodec.whitelistToText(c.whitelist));
-        e.putBoolean(ConfigKeys.WHITELIST_SEEDED, c.whitelistSeeded);
-        e.putString(ConfigKeys.POEMS_JSON, c.poemsJson == null ? "" : c.poemsJson);
-        e.putBoolean(ConfigKeys.POEMS_SEEDED, c.poemsSeeded);
-        e.putString(ConfigKeys.HOLES_JSON, c.holesJson == null ? "" : c.holesJson);
-        e.putLong(ConfigKeys.CONFIG_REVISION, c.configRevision);
-        e.putBoolean(ConfigKeys.DEBUG_LOG, c.debugLog);
-        e.apply();
+        if (bumpRevision) {
+            c.configRevision = Math.max(c.configRevision, sp.getLong(ConfigKeys.CONFIG_REVISION, 0L)) + 1L;
+        }
+        SharedPreferences.Editor editor = sp.edit();
+        writeConfig(editor, c, Map.of());
+        editor.apply();
+    }
+
+    private static void writeConfig(SharedPreferences.Editor editor, PoemConfig c, Map<String, ?> keep) {
+        writeValue(editor, keep, ConfigKeys.ENABLED, c.enabled);
+        writeValue(editor, keep, ConfigKeys.SPEED_PX, c.speedPx);
+        writeValue(editor, keep, ConfigKeys.CLOCK_SECONDS, c.clockSeconds);
+        writeValue(editor, keep, ConfigKeys.BOB_ENABLED, c.bobEnabled);
+        writeValue(editor, keep, ConfigKeys.LANDSCAPE_PAUSE, c.landscapePause);
+        writeValue(editor, keep, ConfigKeys.LOCKSCREEN_PAUSE, c.lockscreenPause);
+        writeValue(editor, keep, ConfigKeys.ORDER_MODE, c.orderMode);
+        writeValue(editor, keep, ConfigKeys.WHITELIST, ConfigCodec.whitelistToText(c.whitelist));
+        editor.putBoolean(ConfigKeys.WHITELIST_SEEDED, c.whitelistSeeded);
+        writeValue(editor, keep, ConfigKeys.POEMS_JSON, c.poemsJson);
+        editor.putBoolean(ConfigKeys.POEMS_SEEDED, c.poemsSeeded);
+        writeValue(editor, keep, ConfigKeys.HOLES_JSON, c.holesJson);
+        writeValue(editor, keep, ConfigKeys.CONFIG_REVISION, c.configRevision);
+        writeValue(editor, keep, ConfigKeys.DEBUG_LOG, c.debugLog);
+        writeValue(editor, keep, ConfigKeys.DEBUG_SESSION, c.debugSession);
+    }
+
+    private static void writeValue(SharedPreferences.Editor editor, Map<String, ?> keep, String key, Object value) {
+        if (keep.containsKey(key)) {
+            return;
+        }
+        if (value instanceof Boolean flag) {
+            editor.putBoolean(key, flag);
+        } else if (value instanceof Integer number) {
+            editor.putInt(key, number);
+        } else if (value instanceof Long number) {
+            editor.putLong(key, number);
+        } else if (value instanceof String text) {
+            editor.putString(key, text);
+        } else {
+            throw new IllegalArgumentException("Unsupported preference: " + key);
+        }
     }
 
     public static String readJson(Context ctx) {
-        return ConfigCodec.encode(load(ctx));
+        PoemConfig current = load(ctx);
+        // Only the live snapshot is filtered; never rewrite the saved selection.
+        current.whitelist = PauseAppInventory.effective(ctx, current.whitelist);
+        return ConfigCodec.encode(current);
     }
 
     public static String dump(Context ctx) {

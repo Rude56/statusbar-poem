@@ -1,37 +1,40 @@
 package io.github.rude56.poemstatus;
 
 import java.util.List;
+import java.util.function.LongSupplier;
 
 public final class PoemEngine {
-    /** IDLE/CLOCK/PAUSED 都不得有帧回调；只有 CRAWL 才需要 Choreographer。 */
     public enum State {IDLE, CRAWL, CLOCK, PAUSED}
+
     public interface Host {
-        void startCrawl(PoemItem poem, String displayText, int speedPx);
+        boolean startCrawl(PoemItem poem, int speedPx);
+        void suspendCrawl();
         void stopCrawl();
         void restoreModules();
-        void scheduleClock(int seconds);
-
+        void requestPlaybackCheck();
+        void scheduleClock(long delayMs);
         void cancelClock();
-
-        void setFrameCallbackActive(boolean active);
-
         void onStateChanged(State state);
+        default void onPaused(String reason) {}
+        default void onClockPhase(boolean resumed, long remainingMs) {}
     }
 
     private final Host host;
+    private final LongSupplier uptimeMs;
     private PoemConfig config = new PoemConfig();
-    private List<PoemItem> library;
-    private String librarySignature = "";
+    private List<PoemItem> library = List.of();
     private PoemLibrary.Playback playback;
     private State state = State.IDLE;
-    private boolean frameCallbackActive = false;
+    private State suspended = State.IDLE;
     private PoemItem current;
-    private String currentDisplayText = "";
+    private boolean awaitingNextPoem;
+    private long clockShownMs;
+    private long clockSinceMs;
     private String lastPauseReason = "";
-    private long startedCount = 0;
 
-    public PoemEngine(Host host) {
+    public PoemEngine(Host host, LongSupplier uptimeMs) {
         this.host = host;
+        this.uptimeMs = uptimeMs;
     }
 
     public State state() {
@@ -39,177 +42,203 @@ public final class PoemEngine {
     }
 
     public boolean frameCallbackActive() {
-        return frameCallbackActive;
+        return state == State.CRAWL && !awaitingNextPoem;
     }
 
     public PoemItem currentPoem() {
         return current;
     }
 
-    public String currentDisplayText() {
-        return currentDisplayText;
-    }
-
     public String lastPauseReason() {
         return lastPauseReason;
     }
 
-    public long startedCount() {
-        return startedCount;
-    }
-
     public void configure(PoemConfig cfg, List<PoemItem> enabledPoems) {
-        PoemConfig next = cfg == null ? new PoemConfig() : cfg;
+        PoemConfig next = cfg == null ? new PoemConfig() : cfg.copy();
         next.normalized();
+        List<PoemItem> poems = enabledPoems == null ? List.of() : enabledPoems;
+        boolean clockChanged = next.clockSeconds != config.clockSeconds;
+        boolean libraryChanged = !sameLibrary(library, poems);
         boolean orderChanged = !next.orderMode.equals(config.orderMode);
-        boolean libChanged = !signature(enabledPoems).equals(librarySignature);
         config = next;
-        library = enabledPoems;
-        if (orderChanged || libChanged) {
-            librarySignature = signature(enabledPoems);
-            playback = new PoemLibrary.Playback(enabledPoems, next.orderMode, next.configRevision);
-            if (state == State.CRAWL || state == State.CLOCK) {
-
-                enterIdle();
+        library = poems;
+        if (!config.enabled || poems.isEmpty()) {
+            String reason = config.enabled ? "empty-library" : "disabled";
+            boolean notify = state != State.PAUSED || !reason.equals(lastPauseReason);
+            lastPauseReason = reason;
+            if (current != null || playback != null || state != State.PAUSED) {
+                resetCycle();
+                playback = null;
+                setState(State.PAUSED);
             }
-        } else if (playback == null) {
-            playback = new PoemLibrary.Playback(enabledPoems, next.orderMode, next.configRevision);
+            if (notify) host.onPaused(reason);
+            return;
+        }
+        if (libraryChanged && current != null && !containsCurrent(poems)) {
+            resetCycle();
+        }
+        if (playback == null || libraryChanged || orderChanged) {
+            playback = new PoemLibrary.Playback(poems, next.orderMode, next.configRevision);
+            if (current != null) playback.anchor(current.id);
+        }
+        if (clockChanged && state == State.CLOCK) {
+            scheduleClock();
         }
     }
 
-    private static String signature(List<PoemItem> list) {
-        StringBuilder sb = new StringBuilder();
-        if (list != null) {
-            for (PoemItem p : list) {
-                sb.append(p.id).append(',').append(p.enabled ? '1' : '0').append(';');
+    private boolean containsCurrent(List<PoemItem> list) {
+        for (PoemItem poem : list) {
+            if (poem.id.equals(current.id) && poem.enabled && poem.text.equals(current.text)) {
+                return true;
             }
         }
-        return sb.toString();
+        return false;
+    }
+
+    private static boolean sameLibrary(List<PoemItem> left, List<PoemItem> right) {
+        if (left == right) return true;
+        if (left.size() != right.size()) return false;
+        for (int i = 0; i < left.size(); i++) {
+            PoemItem a = left.get(i);
+            PoemItem b = right.get(i);
+            if (!a.id.equals(b.id) || a.enabled != b.enabled || !a.text.equals(b.text)) return false;
+        }
+        return true;
     }
 
     public void tick(boolean shouldPause, String reason) {
+        if (!config.enabled || library.isEmpty()) {
+            pause(config.enabled ? "empty-library" : "disabled");
+            return;
+        }
         if (shouldPause) {
             pause(reason);
             return;
         }
-        if (!config.enabled) {
-            pause("disabled");
-            return;
-        }
-        if (library == null || library.isEmpty()) {
-            pause("empty-library");
+        if (awaitingNextPoem) {
+            suspended = State.IDLE;
+            lastPauseReason = "";
+            if (config.clockSeconds > 0) {
+                awaitingNextPoem = false;
+                beginClock(false);
+            } else {
+                current = null;
+                startCrawl();
+            }
             return;
         }
         if (state == State.PAUSED) {
-
-            enterIdle();
+            State phase = suspended;
+            suspended = State.IDLE;
+            lastPauseReason = "";
+            if (phase == State.CLOCK) {
+                beginClock(true);
+                return;
+            }
+            setState(State.IDLE);
         }
         if (state == State.IDLE) {
-            startNext();
+            startCrawl();
         }
     }
 
     public void pause(String reason) {
-        lastPauseReason = reason == null ? "" : reason;
+        String nextReason = reason == null ? "" : reason;
+        boolean reasonChanged = !nextReason.equals(lastPauseReason);
+        lastPauseReason = nextReason;
         boolean changed = state != State.PAUSED;
-        if (state == State.CRAWL) {
-            host.stopCrawl();
-        }
-        if (state == State.CLOCK) {
-            host.cancelClock();
-        }
-
         if (changed) {
+            suspended = state;
+            if (frameCallbackActive()) {
+                host.suspendCrawl();
+            } else if (state == State.CLOCK) {
+                clockShownMs = shownClockMs();
+                host.cancelClock();
+            }
             host.restoreModules();
+            setState(State.PAUSED);
         }
-        setFrameActive(false);
-        state = State.PAUSED;
-        if (changed) {
-            host.onStateChanged(state);
-        }
+        if (changed || reasonChanged) host.onPaused(nextReason);
     }
 
     public void stop(String reason) {
         lastPauseReason = reason == null ? "" : reason;
-        if (state == State.CRAWL) {
-            host.stopCrawl();
-        }
-        if (state == State.CLOCK) {
-            host.cancelClock();
-        }
-        host.restoreModules();
-        setFrameActive(false);
-        state = State.IDLE;
+        resetCycle();
         playback = null;
-        host.onStateChanged(state);
     }
 
-    private void enterIdle() {
-        if (state == State.CRAWL) {
-            host.stopCrawl();
-        }
-        if (state == State.CLOCK) {
-            host.cancelClock();
-        }
+    private void resetCycle() {
+        if (current != null) host.stopCrawl();
+        host.cancelClock();
         host.restoreModules();
-        setFrameActive(false);
-        state = State.IDLE;
-        host.onStateChanged(state);
+        current = null;
+        awaitingNextPoem = false;
+        suspended = State.IDLE;
+        clockShownMs = 0;
+        setState(State.IDLE);
     }
 
     public void onCrawlFinished() {
-        if (state != State.CRAWL) {
-            return;
-        }
-        setFrameActive(false);
+        if (!frameCallbackActive()) return;
         host.stopCrawl();
         host.restoreModules();
-        state = State.CLOCK;
-        host.onStateChanged(state);
-        int seconds = PoemConfig.clamp(config.clockSeconds, PoemConfig.CLOCK_MIN, PoemConfig.CLOCK_MAX);
-        host.scheduleClock(seconds);
+        clockShownMs = 0;
+        if (config.clockSeconds == 0) {
+            // Recheck playback conditions off the frame callback without publishing a zero-length clock phase.
+            awaitingNextPoem = true;
+            host.requestPlaybackCheck();
+        } else {
+            beginClock(false);
+        }
+    }
+
+    private void beginClock(boolean resumed) {
+        clockSinceMs = uptimeMs.getAsLong();
+        setState(State.CLOCK);
+        long remainingMs = clockRemainingMs();
+        host.scheduleClock(remainingMs);
+        host.onClockPhase(resumed, remainingMs);
+    }
+
+    private long shownClockMs() {
+        return clockShownMs + Math.max(0L, uptimeMs.getAsLong() - clockSinceMs);
+    }
+
+    private long clockRemainingMs() {
+        return Math.max(0L, config.clockSeconds * 1_000L - shownClockMs());
+    }
+
+    private void scheduleClock() {
+        host.scheduleClock(clockRemainingMs());
     }
 
     public void onClockElapsed() {
-        if (state != State.CLOCK) {
-            return;
-        }
-        if (!config.enabled || library == null || library.isEmpty()) {
-            enterIdle();
-            return;
-        }
-        state = State.IDLE;
-        host.onStateChanged(state);
-        startNext();
+        if (state != State.CLOCK) return;
+        if (clockRemainingMs() > 0L) return;
+        host.cancelClock();
+        current = null;
+        setState(State.IDLE);
+        startCrawl();
     }
 
-    private void startNext() {
+    private void startCrawl() {
         if (playback == null) {
             playback = new PoemLibrary.Playback(library, config.orderMode, config.configRevision);
         }
-        PoemItem poem = playback.next();
-        if (poem == null) {
-            enterIdle();
+        if (current == null) current = playback.next();
+        if (current == null || !host.startCrawl(current, config.speedPx)) {
+            pause("view-unavailable");
+            awaitingNextPoem = false;
             return;
         }
-        String text = poem.displayText(config.showAuthor, config.showSource);
-        if (text.isEmpty()) {
-            enterIdle();
-            return;
-        }
-        current = poem;
-        currentDisplayText = text;
-        startedCount++;
-        state = State.CRAWL;
-        setFrameActive(true);
-        host.startCrawl(poem, text, config.speedPx);
-        host.onStateChanged(state);
+        awaitingNextPoem = false;
+        setState(State.CRAWL);
     }
 
-    private void setFrameActive(boolean active) {
-        if (frameCallbackActive != active) {
-            frameCallbackActive = active;
-            host.setFrameCallbackActive(active);
+    private void setState(State next) {
+        if (state != next) {
+            state = next;
+            host.onStateChanged(next);
         }
     }
 }

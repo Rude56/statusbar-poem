@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -12,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.rude56.poemstatus.R
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -39,14 +41,15 @@ fun NumberInputDialog(
     OverlayDialog(
         show = show,
         title = title,
-        summary = "${range.first} - ${range.last}",
+        summary = stringResource(R.string.settings_number_range, range.first, range.last),
         onDismissRequest = onDismissRequest,
         content = {
             var text by remember(show) { mutableStateOf(value.toString()) }
             TextField(
                 modifier = Modifier.padding(bottom = 16.dp),
                 value = text,
-                maxLines = 1,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 trailingIcon = if (unit == null) {
                     null
                 } else {
@@ -66,6 +69,7 @@ fun NumberInputDialog(
                     }
                 },
             )
+            val parsed = text.toIntOrNull()
             Row(horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(
                     text = stringResource(android.R.string.cancel),
@@ -75,9 +79,9 @@ fun NumberInputDialog(
                 Spacer(Modifier.width(20.dp))
                 TextButton(
                     text = stringResource(android.R.string.ok),
+                    enabled = parsed != null,
                     onClick = {
-                        val parsed = text.toIntOrNull() ?: value
-                        onConfirm(parsed.coerceIn(range.first, range.last))
+                        if (parsed != null) onConfirm(parsed.coerceIn(range))
                         onDismissRequest()
                     },
                     modifier = Modifier.weight(1f),

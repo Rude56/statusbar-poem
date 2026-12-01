@@ -2,14 +2,32 @@ package io.github.rude56.poemstatus;
 
 import android.content.ContentProvider;
 import android.content.ContentValues;
+import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.IBinder;
+import android.os.ParcelFileDescriptor;
+
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+
+import kotlinx.coroutines.flow.StateFlow;
 
 public final class ConfigProvider extends ContentProvider {
-    private static volatile long lastSystemUiCallAt = 0L;
-    public static long lastSystemUiCallAt() {
-        return lastSystemUiCallAt;
+    private static final PlaybackStatusStore PLAYBACK = new PlaybackStatusStore();
+
+    public static final String NO_WINDOW = PlaybackStatusReporter.NO_WINDOW;
+
+    static IBinder logSource() { return PLAYBACK.logSource(); }
+
+    public static String diagnosticPlaybackState() { return PLAYBACK.diagnosticState(); }
+
+    public static StateFlow<PoemEngine.State> playbackState() {
+        return PLAYBACK.state();
     }
 
     @Override
@@ -18,108 +36,114 @@ public final class ConfigProvider extends ContentProvider {
     }
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
-        if (FeatureAudit.PROVIDER_LOG_METHOD.equals(method)) {
-            return acceptLog(extras);
-        }
-        if (!FeatureAudit.PROVIDER_METHOD.equals(method)) {
+        if (PlaybackStatusReporter.METHOD.equals(method)) {
+            acceptPlaybackStatus(extras);
             return null;
         }
-        if (extras == null || !FeatureAudit.PROVIDER_TOKEN.equals(extras.getString("token"))) {
-            return null;
-        }
-        if (getContext() == null) {
-            return null;
-        }
-
-        try {
-            if (FeatureAudit.SCOPE_PACKAGE.equals(getCallingPackage())) {
-                lastSystemUiCallAt = android.os.SystemClock.elapsedRealtime();
-            }
-        } catch (Throwable ignored) {
-
-        }
-        String json;
-        try {
-            json = ConfigStore.readJson(getContext());
-        } catch (Throwable t) {
-            return null;
-        }
-        Bundle out = new Bundle();
-        out.putString("json", json);
-        return out;
+        return FeatureAudit.PROVIDER_LOG_METHOD.equals(method) ? acceptLog(extras) : null;
     }
 
-    /**
-     * 接收 SystemUI 推来的调试日志并落盘。
-     *
-     * <p>只接受 SystemUI 与 root/system 调用，避免第三方 App 把日志刷爆。
-     */
-    private Bundle acceptLog(Bundle extras) {
-        if (extras == null || !FeatureAudit.PROVIDER_TOKEN.equals(extras.getString("token"))) {
-            return null;
-        }
-        android.content.Context ctx = getContext();
-        if (ctx == null) {
-            return null;
-        }
-        if (!isTrustedCaller()) {
-            return null;
-        }
-        String text = extras.getString("text");
-        if (text == null || text.isEmpty()) {
-            return null;
-        }
-        lastLogAt = android.os.SystemClock.elapsedRealtime();
-        lastLogText = text;
+    private void acceptPlaybackStatus(Bundle extras) {
         try {
-            java.io.File f = logFile(ctx);
-            java.io.File parent = f.getParentFile();
-            if (parent != null && !parent.exists()) {
-                parent.mkdirs();
+            if (!FeatureAudit.SCOPE_PACKAGE.equals(getCallingPackage()) || extras == null
+                    || !FeatureAudit.PROVIDER_TOKEN.equals(extras.getString("token"))) {
+                return;
             }
-            java.io.FileWriter w = new java.io.FileWriter(f, false);
-            w.write(text);
-            w.close();
-        } catch (Throwable ignored) {
+            IBinder session = extras.getBinder(PlaybackStatusReporter.SESSION_KEY);
+            String phase = extras.getString(PlaybackStatusReporter.PHASE_KEY);
+            if (session != null && phase != null) {
+                if (PlaybackStatusReporter.NO_WINDOW.equals(phase)) PLAYBACK.windowUnavailable(session);
+                else PLAYBACK.update(session, PoemEngine.State.valueOf(phase));
+            }
+        } catch (RuntimeException ignored) {
+            // Ignore malformed reports without changing the previous state.
+        }
+    }
 
+    @Override
+    public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        Context ctx = getContext();
+        if (!"r".equals(mode) || !"/config".equals(uri.getPath()) || ctx == null
+                || !FeatureAudit.PROVIDER_TOKEN.equals(uri.getQueryParameter("token"))
+                || !isTrustedCaller()) {
+            throw new FileNotFoundException("Configuration unavailable");
+        }
+        File snapshot = null;
+        try {
+            snapshot = File.createTempFile("poem-config-", ".json", ctx.getCacheDir());
+            try (var writer = Files.newBufferedWriter(snapshot.toPath(), StandardCharsets.UTF_8)) {
+                writer.write(ConfigStore.readJson(ctx));
+            }
+            return ParcelFileDescriptor.open(snapshot, ParcelFileDescriptor.MODE_READ_ONLY);
+        } catch (IOException | RuntimeException e) {
+            FileNotFoundException error = new FileNotFoundException("Configuration unavailable");
+            error.initCause(e);
+            throw error;
+        } finally {
+            // The descriptor remains readable after unlink and Android owns the Binder return handle.
+            if (snapshot != null) snapshot.delete();
+        }
+    }
+
+    private Bundle acceptLog(Bundle extras) {
+        Context ctx = getContext();
+        if (ctx == null || !isTrustedCaller() || extras == null
+                || !FeatureAudit.PROVIDER_TOKEN.equals(extras.getString("token"))) {
+            return null;
+        }
+        try {
+            if (DebugLogStore.accept(ctx, extras.getString("session"), extras.getString("text"),
+                    extras.getBoolean("complete"))) {
+                Bundle reply = new Bundle();
+                reply.putBoolean("accepted", true);
+                return reply;
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // The sender may retry a periodic snapshot after a failed write.
         }
         return null;
     }
 
+    /**
+     * 调用方是否可信。
+     *
+     * <p>SystemUI 的 uid 不是 1000（实测 u0a105xx），只认 SYSTEM_UID 会把它挡在门外。
+     */
     private boolean isTrustedCaller() {
         try {
             String pkg = getCallingPackage();
-            if (FeatureAudit.SCOPE_PACKAGE.equals(pkg)) {
+            if (FeatureAudit.SCOPE_PACKAGE.equals(pkg)
+                    || FeatureAudit.SELF_PACKAGE.equals(pkg)) {
                 return true;
             }
         } catch (Throwable ignored) {
 
         }
         try {
-            Class<?> b = Class.forName("android.os.Binder");
-            int uid = (Integer) b.getMethod("getCallingUid").invoke(null);
-            return uid == android.os.Process.SYSTEM_UID || uid == 0;
+            int uid = android.os.Binder.getCallingUid();
+            if (uid == android.os.Process.SYSTEM_UID || uid == 0
+                    || uid == android.os.Process.myUid()) {
+                return true;
+            }
+            android.content.Context ctx = getContext();
+            if (ctx == null) {
+                return false;
+            }
+            String[] pkgs = ctx.getPackageManager().getPackagesForUid(uid);
+            if (pkgs != null) {
+                for (String p : pkgs) {
+                    if (FeatureAudit.SCOPE_PACKAGE.equals(p)
+                            || FeatureAudit.SELF_PACKAGE.equals(p)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         } catch (Throwable ignored) {
             return false;
         }
     }
 
-    /** 日志文件位置：模块自己的 filesDir，卸载即清。 */
-    public static java.io.File logFile(android.content.Context ctx) {
-        return new java.io.File(ctx.getFilesDir(), "poem_debug.log");
-    }
-
-    private static volatile long lastLogAt;
-    private static volatile String lastLogText;
-
-    /** 最近一次收到的日志（进程内直接读，供导出）。 */
-    public static String lastLogText() {
-        return lastLogText;
-    }
-
-    public static long lastLogAt() {
-        return lastLogAt;
-    }
     @Override
     public Cursor query(Uri uri, String[] projection, String selection,
                         String[] selectionArgs, String sortOrder) {

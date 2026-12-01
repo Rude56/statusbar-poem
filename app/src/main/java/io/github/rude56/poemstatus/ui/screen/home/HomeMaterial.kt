@@ -25,7 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.ListItem
@@ -99,10 +98,6 @@ fun HomeMaterial(
                 }
             }
             if (state.connected) {
-                if (state.enabled && state.tone == HomeTone.NO_POEMS) {
-                    BlockerCard(stringResource(R.string.overview_empty))
-                }
-
                 SectionTitle(stringResource(R.string.summary_title))
                 ConfigSummaryColumn(state)
             }
@@ -156,9 +151,9 @@ private fun StatusCard(
     onClick: () -> Unit,
 ) {
     val container = when (state.tone) {
-        HomeTone.OK -> MaterialTheme.colorScheme.secondaryContainer
-        HomeTone.OFF -> MaterialTheme.colorScheme.surfaceContainerHigh
-        HomeTone.NOT_CONNECTED, HomeTone.NO_POEMS -> MaterialTheme.colorScheme.errorContainer
+        HomeTone.PLAYING -> MaterialTheme.colorScheme.secondaryContainer
+        HomeTone.OFF, HomeTone.CLOCK, HomeTone.WAITING -> MaterialTheme.colorScheme.surfaceContainerHigh
+        HomeTone.NOT_CONNECTED, HomeTone.EMPTY_LIBRARY, HomeTone.NO_POEMS -> MaterialTheme.colorScheme.errorContainer
     }
     val content = MaterialTheme.colorScheme.contentColorFor(container)
     Surface(
@@ -179,26 +174,20 @@ private fun StatusCard(
         ) {
             Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 68.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
+                    .weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Column {
+                Text(
+                    text = stringResource(state.tone.title),
+                    style = MaterialTheme.typography.titleMediumEmphasized,
+                )
+                state.tone.description?.let { description ->
                     Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = content.copy(alpha = 0.7f),
-                    )
-                    Text(
-                        text = statusTitle(state),
-                        style = MaterialTheme.typography.titleMediumEmphasized,
+                        text = stringResource(description),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = content.copy(alpha = 0.8f),
                     )
                 }
-                Text(
-                    text = statusSubtitle(state),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = content.copy(alpha = 0.8f),
-                )
             }
             Icon(
                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -207,22 +196,6 @@ private fun StatusCard(
             )
         }
     }
-}
-
-@Composable
-private fun statusTitle(state: HomeUiState): String = when (state.tone) {
-    HomeTone.NOT_CONNECTED -> stringResource(R.string.status_not_connected)
-    HomeTone.OFF -> stringResource(R.string.status_off)
-    HomeTone.NO_POEMS -> stringResource(R.string.status_no_poems)
-    HomeTone.OK -> stringResource(R.string.status_ok)
-}
-
-@Composable
-private fun statusSubtitle(state: HomeUiState): String = when (state.tone) {
-    HomeTone.NOT_CONNECTED -> stringResource(R.string.status_not_connected_desc)
-    HomeTone.OFF -> stringResource(R.string.status_off_desc)
-    HomeTone.NO_POEMS -> stringResource(R.string.status_no_poems_desc)
-    HomeTone.OK -> stringResource(R.string.status_ok_desc, state.enabledPoems)
 }
 
 @Composable
@@ -344,7 +317,12 @@ private fun ConfigSummaryColumn(state: HomeUiState) {
                 )
             },
             {
-
+                SummaryItem(
+                    label = stringResource(R.string.settings_section_pause),
+                    value = stringResource(state.pauseSummary),
+                )
+            },
+            {
                 SummaryItem(
                     label = stringResource(R.string.whitelist_title),
                     value = if (state.whitelistCount == 0) {
@@ -375,33 +353,6 @@ private fun SummaryItem(label: String, value: String) {
 @Composable
 private fun SectionTitle(text: String) {
     io.github.rude56.poemstatus.ui.component.material.SectionTitle(text = text)
-}
-
-@Composable
-private fun BlockerCard(message: String) {
-    TonalCard(
-        modifier = Modifier.padding(horizontal = 16.dp),
-        containerColor = MaterialTheme.colorScheme.errorContainer,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                Icons.Filled.Warning,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onErrorContainer,
-            )
-            Spacer(Modifier.width(12.dp))
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-        }
-    }
 }
 
 @Composable

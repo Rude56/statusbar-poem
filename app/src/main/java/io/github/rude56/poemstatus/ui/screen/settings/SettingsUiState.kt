@@ -3,6 +3,7 @@ package io.github.rude56.poemstatus.ui.screen.settings
 import androidx.compose.runtime.Immutable
 import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamiccolor.ColorSpec
+import io.github.rude56.poemstatus.PoemConfig
 import io.github.rude56.poemstatus.ui.UiMode
 import io.github.rude56.poemstatus.ui.theme.ColorMode
 
@@ -21,18 +22,14 @@ data class SettingsUiState(
     val enableFloatingBottomBarBlur: Boolean = true,
     val pageScale: Float = 1.0f,
 
-    val speedPx: Int = 120,
-    val clockSeconds: Int = 30,
+    val speedPx: Int = PoemConfig.SPEED_DEFAULT,
+    val clockSeconds: Int = PoemConfig.CLOCK_DEFAULT,
     val randomOrder: Boolean = false,
-    val showAuthor: Boolean = true,
-    val showSource: Boolean = false,
     val bobEnabled: Boolean = false,
     val landscapePause: Boolean = true,
     val lockscreenPause: Boolean = true,
-    val debugLog: Boolean = false,
 
     val holeCount: Int = 0,
-    val whitelistCount: Int = 0,
 ) {
 
     val colorMode: ColorMode get() = ColorMode.fromValue(themeMode)
@@ -57,15 +54,10 @@ data class SettingsScreenActions(
     val onOpenAppearance: () -> Unit,
     val onOpenHoles: () -> Unit,
     val onOpenWhitelist: () -> Unit,
-    val onOpenAbout: () -> Unit,
     val onSetSpeed: (Int) -> Unit,
     val onSetClock: (Int) -> Unit,
     val onSetRandomOrder: (Boolean) -> Unit,
-    val onSetShowAuthor: (Boolean) -> Unit,
-    val onSetShowSource: (Boolean) -> Unit,
     val onSetBob: (Boolean) -> Unit,
     val onSetLandscapePause: (Boolean) -> Unit,
     val onSetLockscreenPause: (Boolean) -> Unit,
-    val onSetDebugLog: (Boolean) -> Unit,
-    val onExportLog: () -> Unit,
 )

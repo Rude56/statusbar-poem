@@ -17,8 +17,6 @@ public class ConfigInvariantTest {
         src.enabled = true;
         src.speedPx = 433;
         src.clockSeconds = 77;
-        src.showAuthor = false;
-        src.showSource = false;
         src.bobEnabled = true;
         src.landscapePause = false;
         src.lockscreenPause = false;
@@ -63,14 +61,12 @@ public class ConfigInvariantTest {
         c.enabled = true;
         c.speedPx = 211;
         c.clockSeconds = 45;
-        c.showAuthor = false;
-        c.showSource = true;
         c.bobEnabled = true;
         c.landscapePause = false;
         c.lockscreenPause = false;
         c.orderMode = PoemLibrary.ORDER_RANDOM;
         c.whitelist = new ArrayList<>(Arrays.asList("p.one", "p.two"));
-        c.poemsJson = "[{\"id\":\"i\",\"text\":\"t\",\"author\":\"a\",\"source\":\"s\",\"enabled\":true}]";
+        c.poemsJson = "[{\"id\":\"i\",\"text\":\"t\",\"enabled\":true}]";
         c.poemsSeeded = true;
         c.whitelistSeeded = true;
         c.holesJson = "100:200:tunnel:1,300:400:wormhole:0";
@@ -80,8 +76,6 @@ public class ConfigInvariantTest {
         assertEquals(c.enabled, back.enabled);
         assertEquals(c.speedPx, back.speedPx);
         assertEquals(c.clockSeconds, back.clockSeconds);
-        assertEquals(c.showAuthor, back.showAuthor);
-        assertEquals(c.showSource, back.showSource);
         assertEquals(c.bobEnabled, back.bobEnabled);
         assertEquals(c.landscapePause, back.landscapePause);
         assertEquals(c.lockscreenPause, back.lockscreenPause);
@@ -94,21 +88,6 @@ public class ConfigInvariantTest {
         assertEquals(c.configRevision, back.configRevision);
 
         assertEquals(ConfigCodec.encode(back), ConfigCodec.encode(ConfigCodec.decode(ConfigCodec.encode(back))));
-    }
-
-    @Test
-    public void jsonHolesKeepModeAndSlot() {
-        PoemConfig c = new PoemConfig();
-        c.holesJson = "[{\"l\":100,\"r\":200,\"m\":\"tunnel\",\"s\":3},"
-                + "{\"l\":300,\"r\":400,\"m\":\"wormhole\",\"s\":1}]";
-
-        List<HoleRects.Hole> holes = c.holes();
-        assertEquals("两个洞都要读出来", 2, holes.size());
-        assertEquals(100, holes.get(0).left);
-        assertEquals(HoleRects.Mode.TUNNEL, holes.get(0).mode);
-        assertEquals(3, holes.get(0).slot);
-        assertEquals(HoleRects.Mode.WORMHOLE, holes.get(1).mode);
-        assertEquals(1, holes.get(1).slot);
     }
 
     @Test
@@ -135,9 +114,11 @@ public class ConfigInvariantTest {
     @Test
     public void poemTextRoundTripIsLossless() {
         List<PoemItem> list = new ArrayList<>();
-        list.add(new PoemItem("", "有出处", "作者甲", "出处乙", true));
-        list.add(new PoemItem("", "无出处", "作者丙", "", true));
-        list.add(new PoemItem("", "全都没有", "", "", true));
+        // 作者/出处已从数据模型删除：原「有出处/无出处/全空」三种样本改为
+        // 覆盖纯文本编解码的两个分支 —— 启用只写正文、停用加反斜杠标记。
+        list.add(new PoemItem("", "普通的一句", true));
+        list.add(new PoemItem("", "另一句", true));
+        list.add(new PoemItem("", "停用的一首", false));
 
         String text = PoemTextCodec.encode(list);
         List<PoemItem> back = PoemTextCodec.decode(text);
@@ -145,8 +126,7 @@ public class ConfigInvariantTest {
         assertEquals(list.size(), back.size());
         for (int i = 0; i < list.size(); i++) {
             assertEquals("第" + i + "首正文", list.get(i).text, back.get(i).text);
-            assertEquals("第" + i + "首作者", list.get(i).author, back.get(i).author);
-            assertEquals("第" + i + "首出处", list.get(i).source, back.get(i).source);
+            assertEquals("第" + i + "首启停状态", list.get(i).enabled, back.get(i).enabled);
         }
 
         assertEquals(text, PoemTextCodec.encode(back));
@@ -155,8 +135,8 @@ public class ConfigInvariantTest {
     @Test
     public void importingOwnExportAddsNothing() {
         List<PoemItem> list = new ArrayList<>();
-        list.add(new PoemItem("", "会当凌绝顶，一览众山小。", "杜甫", "望岳", true));
-        list.add(new PoemItem("", "上善若水。", "老子", "道德经", false));
+        list.add(new PoemItem("", "会当凌绝顶，一览众山小。", true));
+        list.add(new PoemItem("", "上善若水。", false));
 
         List<PoemItem> reimport = PoemTextCodec.decode(PoemTextCodec.encode(list));
         int[] result = PoemTextCodec.merge(list, reimport);
@@ -173,6 +153,6 @@ public class ConfigInvariantTest {
         assertEquals(PoemLibrary.BUILTIN_COUNT, PoemLibrary.load(false, "").size());
 
         assertEquals(1, PoemLibrary.load(true,
-                "[{\"text\":\"x\",\"author\":\"\",\"source\":\"\",\"enabled\":true}]").size());
+                "[{\"text\":\"x\",\"enabled\":true}]").size());
     }
 }

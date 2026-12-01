@@ -16,8 +16,6 @@ public final class ConfigCodec {
             o.put(ConfigKeys.ENABLED, cfg.enabled);
             o.put(ConfigKeys.SPEED_PX, cfg.speedPx);
             o.put(ConfigKeys.CLOCK_SECONDS, cfg.clockSeconds);
-            o.put(ConfigKeys.SHOW_AUTHOR, cfg.showAuthor);
-            o.put(ConfigKeys.SHOW_SOURCE, cfg.showSource);
             o.put(ConfigKeys.BOB_ENABLED, cfg.bobEnabled);
             o.put(ConfigKeys.LANDSCAPE_PAUSE, cfg.landscapePause);
             o.put(ConfigKeys.LOCKSCREEN_PAUSE, cfg.lockscreenPause);
@@ -35,6 +33,7 @@ public final class ConfigCodec {
             o.put(ConfigKeys.HOLES_JSON, cfg.holesJson == null ? "" : cfg.holesJson);
             o.put(ConfigKeys.CONFIG_REVISION, cfg.configRevision);
             o.put(ConfigKeys.DEBUG_LOG, cfg.debugLog);
+            o.put(ConfigKeys.DEBUG_SESSION, cfg.debugSession);
         } catch (Throwable ignored) {
 
         }
@@ -52,11 +51,14 @@ public final class ConfigCodec {
         } catch (Throwable t) {
             return c.normalized();
         }
+        return decodeObject(o);
+    }
+
+    static PoemConfig decodeObject(JSONObject o) {
+        PoemConfig c = new PoemConfig();
         c.enabled = o.optBoolean(ConfigKeys.ENABLED, c.enabled);
         c.speedPx = o.optInt(ConfigKeys.SPEED_PX, c.speedPx);
         c.clockSeconds = o.optInt(ConfigKeys.CLOCK_SECONDS, c.clockSeconds);
-        c.showAuthor = o.optBoolean(ConfigKeys.SHOW_AUTHOR, c.showAuthor);
-        c.showSource = o.optBoolean(ConfigKeys.SHOW_SOURCE, c.showSource);
         c.bobEnabled = o.optBoolean(ConfigKeys.BOB_ENABLED, c.bobEnabled);
         c.landscapePause = o.optBoolean(ConfigKeys.LANDSCAPE_PAUSE, c.landscapePause);
         c.lockscreenPause = o.optBoolean(ConfigKeys.LOCKSCREEN_PAUSE, c.lockscreenPause);
@@ -78,6 +80,7 @@ public final class ConfigCodec {
         c.holesJson = o.optString(ConfigKeys.HOLES_JSON, "");
         c.configRevision = o.optLong(ConfigKeys.CONFIG_REVISION, 0L);
         c.debugLog = o.optBoolean(ConfigKeys.DEBUG_LOG, c.debugLog);
+        c.debugSession = o.optString(ConfigKeys.DEBUG_SESSION, "");
         return c.normalized();
     }
 

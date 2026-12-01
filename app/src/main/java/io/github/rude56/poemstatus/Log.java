@@ -1,42 +1,73 @@
 package io.github.rude56.poemstatus;
 
-import java.util.HashMap;
-import java.util.Map;
-
 public final class Log {
-    private static volatile boolean verbose = true;
     private static volatile boolean debug;
     private static long lastAt;
     private static String lastMsg;
-    private static final Map<String, Long> GATES = new HashMap<>();
 
-    private static final int RING = 500;
+    static final int RING = 500;
     private static final String[] RING_BUF = new String[RING];
     private static int ringHead;
     private static int ringCount;
+    private static long overwritten;
+    private static long startedElapsedMs;
     private static final Object RING_LOCK = new Object();
 
     private Log() {
     }
 
-    public static void setVerbose(boolean v) {
-        verbose = v;
+    private static volatile String recording = "";
+    private static String runtimeInfo = "";
+    private static String sessionHeader = "";
+    private static volatile LogDelivery delivery;
+    private static java.util.function.Supplier<String> setup = () -> "";
+
+    static void attachDelivery(LogDelivery value, java.util.function.Supplier<String> sessionSetup) {
+        setup = sessionSetup;
+        delivery = value;
     }
 
-    public static void setDebug(boolean v) {
-        if (debug != v) {
-            debug = v;
-            GATES.clear();
-            android.util.Log.i(FeatureAudit.TAG, "POEM debugLog=" + v);
+    static void setRuntimeInfo(String text) {
+        String line = text.replace('\r', ' ').replace('\n', ' ');
+        runtimeInfo = line.substring(0, Math.min(line.length(), 140));
+    }
+
+    static String recording() {
+        return recording;
+    }
+
+    static boolean setRecording(boolean enabled, String session) {
+        String next = enabled && DebugLogStore.isSessionId(session) ? session : "";
+        String previous = recording;
+        if (previous.equals(next)) return false;
+        debug = false;
+        if (!previous.isEmpty()) LogSink.finish(previous, snapshot());
+        clearRing();
+        LogSink.reset();
+        if (delivery != null) delivery.reset(!next.isEmpty());
+        lastMsg = null;
+        synchronized (ALLOW_LOCK) {
+            java.util.Arrays.fill(ALLOW_KEYS, null);
+            ALLOW_SEQ = 0L;
         }
+        recording = next;
+        if (!next.isEmpty()) {
+            startedElapsedMs = android.os.SystemClock.elapsedRealtime();
+            debug = true;
+            sessionHeader = "Recording started in SystemUI. " + runtimeInfo + " " + setup.get();
+            i(sessionHeader);
+        }
+        return true;
     }
 
     public static boolean debug() {
         return debug;
     }
 
-    /** 关键生命周期日志：始终输出（调用方自行用 {@link #allow} 限频）。 */
     public static void i(String msg) {
+        if (!debug) {
+            return;
+        }
         android.util.Log.i(FeatureAudit.TAG, msg);
         remember(msg);
         ring(msg);
@@ -53,7 +84,7 @@ public final class Log {
     }
 
     public static void d(String msg) {
-        if (!verbose) {
+        if (!debug) {
             return;
         }
         long now = android.os.SystemClock.elapsedRealtime();
@@ -61,67 +92,79 @@ public final class Log {
             return;
         }
         lastAt = now;
-        remember(msg);
-        ring(msg);
+        lastMsg = msg;
         android.util.Log.d(FeatureAudit.TAG, msg);
+        ring(msg);
     }
 
     public static void w(String msg) {
+        if (!debug) {
+            return;
+        }
         android.util.Log.w(FeatureAudit.TAG, msg);
         ring("W " + msg);
     }
 
     public static boolean allow(String key, long minIntervalMs) {
-        if (debug) {
-            return true;
-        }
-        long now = android.os.SystemClock.elapsedRealtime();
-        Long prev = GATES.get(key);
-        if (prev != null && now - prev < minIntervalMs) {
+        if (!debug) {
             return false;
         }
-        GATES.put(key, now);
-        return true;
-    }
-
-    public static void resetGate(String key) {
-        GATES.remove(key);
-    }
-
-    /** 导出最近日志（按时间正序，单行一条）。 */
-    public static String dump() {
-        synchronized (RING_LOCK) {
-            StringBuilder sb = new StringBuilder();
-            int start = (ringHead - ringCount + RING) % RING;
-            for (int i = 0; i < ringCount; i++) {
-                String line = RING_BUF[(start + i) % RING];
-                if (line != null) {
-                    sb.append(line).append('\n');
+        long now = android.os.SystemClock.elapsedRealtime();
+        synchronized (ALLOW_LOCK) {
+            for (int i = 0; i < ALLOW_SLOTS; i++) {
+                if (ALLOW_KEYS[i] == key) {
+                    if (now - ALLOW_TIMES[i] < minIntervalMs) {
+                        return false;
+                    }
+                    ALLOW_TIMES[i] = now;
+                    return true;
                 }
             }
-            return sb.toString();
+            int slot = (int) ((ALLOW_SEQ++) % ALLOW_SLOTS);
+            ALLOW_KEYS[slot] = key;
+            ALLOW_TIMES[slot] = now;
+            return true;
         }
     }
 
-    private static long lastFlushAt;
+    private static final int ALLOW_SLOTS = 12;
+    private static final String[] ALLOW_KEYS = new String[ALLOW_SLOTS];
+    private static final long[] ALLOW_TIMES = new long[ALLOW_SLOTS];
+    private static long ALLOW_SEQ;
+    private static final Object ALLOW_LOCK = new Object();
 
-    /** 调试模式下把环形缓冲推给模块进程落盘，供「导出日志」使用。 */
-    static void flushIfDebug() {
-        if (!debug) {
-            return;
+    record Snapshot(String[] lines, long overwritten, String header) {
+        String text() {
+            String body = String.join("\n", lines);
+            return overwritten == 0 ? body : header + "\n较早的日志已被覆盖 / Earlier lines overwritten: "
+                    + overwritten + "\n" + body;
         }
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastFlushAt < 2000L) {
-            return;
-        }
-        lastFlushAt = now;
-        LogSink.flushIfDebug();
     }
 
-    public static void clearRing() {
+    static Snapshot snapshot() {
+        synchronized (RING_LOCK) {
+            String[] lines = new String[ringCount];
+            int start = (ringHead - ringCount + RING) % RING;
+            for (int i = 0; i < ringCount; i++) lines[i] = RING_BUF[(start + i) % RING];
+            return new Snapshot(lines, overwritten, sessionHeader);
+        }
+    }
+
+    static void deliveryFailed(String session) {
+        LogDelivery d = delivery;
+        if (d != null && debug && session.equals(recording)) d.failed();
+    }
+
+    static void requestFlush() {
+        LogDelivery d = delivery;
+        if (debug && d != null) d.changed();
+    }
+
+    private static void clearRing() {
         synchronized (RING_LOCK) {
             ringHead = 0;
             ringCount = 0;
+            overwritten = 0;
             for (int i = 0; i < RING; i++) {
                 RING_BUF[i] = null;
             }
@@ -132,28 +175,23 @@ public final class Log {
         if (msg == null) {
             return;
         }
-        long ms = android.os.SystemClock.elapsedRealtime();
-        String line = formatTime(ms) + " " + msg;
         synchronized (RING_LOCK) {
-            RING_BUF[ringHead] = line;
+            if (!debug) return;
+            long elapsedMs = android.os.SystemClock.elapsedRealtime() - startedElapsedMs;
+            RING_BUF[ringHead] = formatRelativeTime(elapsedMs) + " "
+                    + (msg.length() > 380 ? msg.substring(0, 380) : msg);
             ringHead = (ringHead + 1) % RING;
             if (ringCount < RING) {
                 ringCount++;
+            } else {
+                overwritten++;
             }
         }
+        requestFlush();
     }
 
-    private static String formatTime(long elapsedMs) {
-        long sec = elapsedMs / 1000L;
-        long h = (sec / 3600L) % 24L;
-        long m = (sec / 60L) % 60L;
-        long s = sec % 60L;
-        long ms = elapsedMs % 1000L;
-        return pad(h) + ":" + pad(m) + ":" + pad(s) + "." + pad3(ms);
-    }
-
-    private static String pad(long v) {
-        return v < 10 ? "0" + v : String.valueOf(v);
+    static String formatRelativeTime(long elapsedMs) {
+        return "+" + (elapsedMs / 1000L) + "." + pad3(elapsedMs % 1000L) + "s";
     }
 
     private static String pad3(long v) {

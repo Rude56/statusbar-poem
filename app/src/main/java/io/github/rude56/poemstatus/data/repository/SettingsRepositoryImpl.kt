@@ -1,6 +1,7 @@
 package io.github.rude56.poemstatus.data.repository
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.core.content.edit
 import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamiccolor.ColorSpec
@@ -69,4 +70,38 @@ class SettingsRepositoryImpl : SettingsRepository {
     override var pageScale: Float
         get() = prefs.getFloat("page_scale", 1.0f)
         set(value) = prefs.edit { putFloat("page_scale", value) }
+
+    companion object {
+        private val appearanceDefaults = mapOf(
+            "ui_mode" to UiMode.DEFAULT_VALUE,
+            "color_mode" to 0,
+            "key_color" to 0,
+            "color_style" to PaletteStyle.TonalSpot.name,
+            "color_spec" to ColorSpec.SpecVersion.Default.name,
+            "enable_predictive_back" to true,
+            "enable_swipe_dismiss" to true,
+            "enable_blur" to true,
+            "enable_floating_bottom_bar" to true,
+            "enable_floating_bottom_bar_blur" to true,
+            "page_scale" to 1.0f,
+        )
+
+        fun initialize(prefs: SharedPreferences, newInstall: Boolean) {
+            val saved = prefs.all
+            if (saved.keys.containsAll(appearanceDefaults.keys) && "miuix_monet" in saved) return
+            prefs.edit {
+                for ((key, value) in appearanceDefaults) {
+                    if (key in saved) continue
+                    when (value) {
+                        is String -> putString(key, value)
+                        is Int -> putInt(key, value)
+                        is Float -> putFloat(key, value)
+                        is Boolean -> putBoolean(key, value)
+                        else -> error("Unsupported appearance preference: $key")
+                    }
+                }
+                if ("miuix_monet" !in saved) putBoolean("miuix_monet", newInstall && saved.isEmpty())
+            }
+        }
+    }
 }

@@ -1,5 +1,7 @@
 package io.github.rude56.poemstatus.ui.screen.edit
 
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -95,17 +97,9 @@ fun PoemEditMiuix(
                             value = state.text,
                             onValueChange = actions.onTextChange,
                             textHint = stringResource(R.string.poem_text_hint),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             isError = state.error != null,
-                        )
-                        EditText(
-                            title = stringResource(R.string.poem_author),
-                            value = state.author,
-                            onValueChange = actions.onAuthorChange,
-                        )
-                        EditText(
-                            title = stringResource(R.string.poem_source),
-                            value = state.source,
-                            onValueChange = actions.onSourceChange,
                         )
                     }
 
@@ -118,13 +112,6 @@ fun PoemEditMiuix(
                         } else {
                             colorScheme.onSurfaceVariantSummary
                         },
-                        modifier = Modifier.padding(start = 16.dp, top = 8.dp),
-                    )
-
-                    Text(
-                        text = stringResource(R.string.poem_author_source_hint),
-                        fontSize = MiuixTheme.textStyles.footnote1.fontSize,
-                        color = colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.padding(start = 16.dp, top = 8.dp),
                     )
 

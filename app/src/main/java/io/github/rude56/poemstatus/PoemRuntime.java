@@ -1,13 +1,15 @@
 package io.github.rude56.poemstatus;
 
 import android.content.Context;
+import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
-import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.os.SystemClock;
+import android.util.TypedValue;
 import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.View;
@@ -18,12 +20,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntSupplier;
 
 final class PoemRuntime {
     interface Listener {
         void onFrame(float left, float top, float right, float bottom);
         void onFinished();
-        void onOverlayAttached();
+        void onOverlayReady();
         void onOverlayDetached();
     }
 
@@ -53,9 +56,9 @@ final class PoemRuntime {
     View overlayView() {
         return overlay;
     }
-    private WindowManager windowManager;
+    private ScrollPosition suspended;
 
-    private List<HoleRects.Hole> configHoles = new ArrayList<>(2);
+    private final List<HoleRects.Hole> configHoles = new ArrayList<>(2);
 
     private final float[] visSegLeft =
             new float[(HoleRects.MAX_HOLES + 1) * (HoleRects.MAX_HOLES + 1)];
@@ -63,44 +66,39 @@ final class PoemRuntime {
             new float[(HoleRects.MAX_HOLES + 1) * (HoleRects.MAX_HOLES + 1)];
 
     private Listener listener;
-    private int textColor = Color.WHITE;
+    private final IntSupplier inkColor;
+
+    PoemRuntime(IntSupplier inkColor) { this.inkColor = inkColor; }
+
+    View boundHost() { return statusContainer; }
 
     private long frameCount;
     private long skippedFrames;
     private long totalFrameCostNs;
     void setOccludeHost(View v) {
+        if (occludeHost == v && (v == null || HolePuncher.rootAttached())) return;
         occludeHost = v;
-    }
-
-    /**
-     * 记录「锁屏需要窗口模式」这件事，但<b>不</b>拆挂载。
-     *
-     * <p>挂载方式只由 attachOverlayView 决定（优先 addView 进容器，失败才退窗口）。
-     * 这里若 removeOverlay，解锁动画期间 keyguard 状态会来回跳几次，
-     * 每跳一次就摘掉再加回诗句层 —— 那正是「解锁一闪一闪」。
-     *
-     * @return 永远 false：调用方不需要为此暂停状态机。
-     */
-    boolean setForceWindowMode(boolean force) {
-        forceWindowMode = force;
-        return false;
-    }
-
-    /**
-     * 切换诗句层的挂载容器。
-     *
-     * <p>只有「旧容器还有诗句层挂着，且新容器不同」时才拆。锁屏↔解锁会换宿主，
-     * 但若诗句层已经不在旧容器里（例如还在窗口里），就不要再摘一次。
-     */
-    boolean setStatusContainer(View v) {
-        boolean replaced = false;
-        if (overlay != null && overlay.attached && statusContainer != null
-                && statusContainer != v && overlay.getParent() == statusContainer) {
-            removeOverlay();
-            replaced = true;
+        if (isRunning()) {
+            bindOcclusionRoot();
+            overlay.publishPosition(overlay.currentLeft);
         }
-        statusContainer = v;
-        return replaced;
+    }
+
+    void setForceWindowMode(boolean force) {
+        forceWindowMode = force;
+    }
+
+    boolean hostChanged(View host) {
+        return statusContainer != host;
+    }
+
+    boolean setStatusContainer(View host) {
+        if (!hostChanged(host)) return true;
+        if (overlay != null && !detachOverlayView(overlay)) return false;
+        statusContainer = host;
+        if (overlay != null) overlay.layout.hostChanged();
+        ViewTree.clearContentRootCache();
+        return true;
     }
 
     long frameCount() {
@@ -131,6 +129,10 @@ final class PoemRuntime {
         }
         HolePuncher.setHoles(configHoles);
         pushHolesToOverlay();
+        if (isRunning()) {
+            overlay.layout.updateHoles(configHoles);
+            overlay.publishPosition(overlay.currentLeft);
+        }
     }
 
     private void pushHolesToOverlay() {
@@ -140,27 +142,48 @@ final class PoemRuntime {
         }
     }
 
-    void setTextColor(int color) {
-        textColor = color;
-        if (overlay != null) {
-            overlay.applyTextColor(color);
-        }
-    }
     boolean isRunning() {
         return overlay != null && overlay.running;
     }
 
-    void onLayoutChanged() {
-        HolePuncher.refreshBounds();
+    void sampleLayerSize(LayerSizeTrace trace) {
         OverlayView o = overlay;
-        if (o != null) {
-            o.viewW = statusWidth();
-            o.viewH = statusHeight();
-            o.refreshScreenOrigin();
-            if (o.attached) {
-                o.invalidate();
-            }
+        if (o != null && o.running) trace.sample(o, o.paint.getTextSize());
+    }
+
+    int diagnosticProgressPercent() {
+        if (suspended != null) {
+            return Math.round(100 * ScrollPosition.fraction(
+                    suspended.width(), suspended.finishLeft(), suspended.left()));
         }
+        OverlayView o = overlay;
+        return o != null && o.running
+                ? Math.round(100 * ScrollPosition.fraction(o.layout.width, o.layout.finishLeft, o.currentLeft)) : -1;
+    }
+
+    boolean hasSuspendedCrawl() {
+        return suspended != null;
+    }
+
+    void updateMotion(int speedPx, boolean bob) {
+        OverlayView o = overlay;
+        if (o == null || !o.running || (o.speed == speedPx && o.bobEnabled == bob)) return;
+        o.speed = speedPx;
+        o.frameIntervalNs = FramePacer.intervalNsForSpeed(speedPx);
+        if (bob && !o.bobEnabled) {
+            o.bobOffsetPx = (-1f + 2f * bobRandom.nextFloat()) * BOB_AMPLITUDE_PX;
+        }
+        o.bobEnabled = bob;
+        o.baseLeft = o.currentLeft;
+        o.startNs = 0L;
+        o.publishPosition(o.currentLeft);
+        o.invalidate();
+    }
+
+    void requestGeometryLayout() {
+        if (!isRunning()) return; // begin() reads the current host before the first resumed frame.
+        overlay.syncWindowBounds();
+        overlay.requestLayout();
     }
 
     private int statusWidth() {
@@ -215,86 +238,71 @@ final class PoemRuntime {
     }
 
     boolean start(String text, int speedPx, boolean bob, Listener l) {
-        if (statusContainer == null || text == null || text.isEmpty()) {
-            return false;
-        }
+        if (statusContainer == null || text == null || text.isEmpty()) return false;
         listener = l;
-        if (!ensureOverlayAttached()) {
-            return false;
-        }
-        overlay.begin(text, speedPx, bob, statusWidth(), statusHeight(), textColor, configHoles);
-
-        DebugFrames.reset();
-
-        View src = occludeHost;
-        if (src == null) {
-            HolePuncher.bindRoot(null);
-            overlay.postFrame();
-            return true;
-        }
-        // src 本身已经是整条状态栏、而且不是诗句层的祖先时，就直接用 src。
-        // 锁屏的 KeyguardStatusBarView 属于这种：它整条 1440x112，
-        // 但里面那个 status_bar_container 只包右侧图标区，往里拆会漏掉运营商文字。
-        //
-        // 解锁的 StatusBarWindowView 虽然也是 1440x112，但它是诗句层的父级，
-        // 必须继续走 findOccludeRoot 拆到 status_bar_container。
-        View occludeRoot;
-        if (ViewTree.isFullBar(src) && !HolePuncher.isAncestorOfOverlay(src, overlay)) {
-            occludeRoot = src;
-        } else {
-            occludeRoot = ViewTree.findOccludeRoot(src);
-            if (occludeRoot == null) {
-                occludeRoot = src;
-            }
-        }
-        // 挖洞根一旦是诗句层的祖先，clipOutRect 就会把诗句一起裁掉，
-        // 只能靠补画打补丁，等于每帧画两遍。宁可放弃挖洞也不能这样。
-        if (HolePuncher.isAncestorOfOverlay(occludeRoot, overlay)) {
-            Log.w("POEM occlude root rejected (诗句层祖先)="
-                    + occludeRoot.getClass().getSimpleName());
-            HolePuncher.bindRoot(null);
-            overlay.postFrame();
-            return true;
-        }
-        HolePuncher.bindRoot(occludeRoot);
-        dumpViewChain(occludeRoot);
-        dumpMountTree();
-        Log.diag("POEM occlude " + HolePuncher.describe());
-        HolePuncher.setHoles(configHoles);
+        if (!ensureOverlayAttached()) return false;
+        overlay.begin(text, speedPx, bob, statusWidth(), statusHeight(), suspended);
+        bindOcclusionRoot();
+        overlay.publishPosition(overlay.baseLeft);
+        overlay.invalidate();
         overlay.postFrame();
+        suspended = null;
         return true;
     }
+
+    private void bindOcclusionRoot() {
+        View src = occludeHost;
+        View candidate = null;
+        if (src != null && src.isAttachedToWindow()) {
+            candidate = ViewTree.isFullBar(src) && !HolePuncher.isAncestorOfOverlay(src, overlay)
+                    ? src : ViewTree.findOccludeRoot(src);
+            if (candidate == null) candidate = src;
+            if (HolePuncher.isAncestorOfOverlay(candidate, overlay)) {
+                Log.w("POEM occlude root rejected (诗句层祖先)="
+                        + candidate.getClass().getSimpleName());
+                candidate = null;
+            }
+        }
+        HolePuncher.bindRoot(candidate);
+    }
+
     void updateOcclusion(float l, float t, float r, float b) {
         OverlayView o = overlay;
         if (o != null && !o.windowMode && o.getParent() instanceof ViewGroup) {
             keepOnTop((ViewGroup) o.getParent());
         }
-        final int originX = o == null ? 0 : o.screenOriginX;
-        final int barW = o == null ? 0 : (o.getWidth() > 0 ? o.getWidth() : o.viewW);
+        final int originX = o == null ? 0 : o.layout.screenOriginX;
+        final int barW = o == null ? 0 : (o.getWidth() > 0 ? o.getWidth() : o.layout.width);
         final int visible = HoleRects.visibleSegments(configHoles,
                 o == null ? null : o.segScreen, o == null ? null : o.segWidth,
                 o == null ? 0 : o.segCount,
                 l, r, originX, barW,
                 visSegLeft, visSegRight);
 
-        HolePuncher.updatePoemSegments(visSegLeft, visSegRight, visible, t, b);
+        int originY = o == null ? 0 : o.layout.screenOriginY;
+        HolePuncher.updatePoemSegments(visSegLeft, visSegRight, visible, t + originY, b + originY);
+    }
+
+    void suspend() {
+        if (overlay != null && !overlay.text.isEmpty()) suspended = overlay.position();
+        hide();
     }
 
     void stop() {
+        suspended = null;
+        hide();
+    }
+
+    private void hide() {
         if (overlay != null) {
             overlay.stopFrame();
-        }
-
-        HolePuncher.clear();
-
-        if (overlay != null) {
-            overlay.running = false;
             overlay.clearText();
         }
+        restoreModules();
     }
 
     void restoreModules() {
-        HolePuncher.clear();
+        HolePuncher.bindRoot(null);
     }
 
     private void raiseAboveSiblings() {
@@ -316,75 +324,6 @@ final class PoemRuntime {
         }
     }
 
-    private void dumpViewChain(View v) {
-        if (!Log.debug()) {
-            return;
-        }
-        if (v == null) {
-            Log.diag("POEM chain v=null");
-            return;
-        }
-        StringBuilder sb = new StringBuilder("POEM chain");
-        View c = v;
-        int depth = 0;
-        while (c != null && depth < 8) {
-            sb.append(" <- ").append(c.getClass().getSimpleName())
-                    .append("[vis=").append(c.getVisibility())
-                    .append(",shown=").append(c.isShown())
-                    .append(",w=").append(c.getWidth())
-                    .append(",h=").append(c.getHeight())
-                    .append("]");
-            if (!(c.getParent() instanceof View)) {
-                break;
-            }
-            c = (View) c.getParent();
-            depth++;
-        }
-        Log.diag(sb.toString());
-        ViewGroup g = v instanceof ViewGroup ? (ViewGroup) v : null;
-        if (g != null) {
-            StringBuilder kids = new StringBuilder("POEM kids n=" + g.getChildCount());
-            int n = Math.min(g.getChildCount(), 12);
-            for (int i = 0; i < n; i++) {
-                View k = g.getChildAt(i);
-                kids.append(" | ").append(i).append(":")
-                        .append(k == null ? "null" : k.getClass().getName())
-                        .append(k == null ? "" : ("[vis=" + k.getVisibility()
-                                + ",h=" + k.getHeight() + "]"));
-            }
-            Log.diag(kids.toString());
-        }
-    }
-
-    private void dumpMountTree() {
-        if (!Log.debug()) {
-            return;
-        }
-        OverlayView o = overlay;
-        if (o == null || !(o.getParent() instanceof ViewGroup)) {
-            Log.diag("POEM mountTree no parent");
-            return;
-        }
-        ViewGroup g = (ViewGroup) o.getParent();
-        StringBuilder sb = new StringBuilder("POEM mountTree "
-                + g.getClass().getName() + " n=" + g.getChildCount());
-        int n = Math.min(g.getChildCount(), 16);
-        for (int i = 0; i < n; i++) {
-            View k = g.getChildAt(i);
-            sb.append(" | ").append(i).append(":")
-                    .append(k == null ? "null" : k.getClass().getName())
-                    .append(k == null ? "" : ("[vis=" + k.getVisibility()
-                            + ",h=" + k.getHeight() + "]"));
-        }
-        Log.diag(sb.toString());
-    }
-
-    /**
-     * 保证诗句层在最上面。
-     *
-     * <p>每帧调用，所以必须极便宜：只在真的被挤下去时才 bringToFront。
-     * bringToFront 会重排整个父容器的子 View 并触发布局，绝不能每帧都做。
-     */
     private void keepOnTop(ViewGroup g) {
         OverlayView o = overlay;
         if (o == null || !o.attached || o.windowMode || g == null) {
@@ -401,30 +340,27 @@ final class PoemRuntime {
     }
 
     private boolean ensureOverlayAttached() {
-        if (overlay != null && overlay.attached) {
-            return true;
-        }
         if (overlay == null) {
             overlay = new OverlayView(statusContainer.getContext());
         }
         overlay.listener = listener;
-        Log.diag("POEM attach force=" + forceWindowMode
-                + " parent=" + statusContainer.getClass().getSimpleName());
-        if (!attachOverlayView(overlay)) {
-            overlay = null;
+        if (!overlay.windowMode && overlay.getParent() != null
+                && overlay.getParent() != statusContainer) return false;
+        if (overlay.getParent() == null && !overlay.windowMode && !attachOverlayView(overlay)) {
             return false;
         }
-
+        if (!overlay.attached || !overlay.geometryReady) return false;
+        if (overlay.syncWindowBounds()) return false;
         pushHolesToOverlay();
         return true;
     }
+
     private boolean attachOverlayView(OverlayView v) {
         View parent = statusContainer;
         if (parent instanceof ViewGroup) {
             try {
                 ((ViewGroup) parent).addView(v, new ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                v.attached = true;
                 raiseAboveSiblings();
                 Log.diag("POEM overlay attached as child of "
                         + parent.getClass().getSimpleName());
@@ -451,18 +387,15 @@ final class PoemRuntime {
                             | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                     PixelFormat.TRANSLUCENT);
             if (forceWindowMode) {
-                lp.flags |= WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                        | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON;
+                lp.flags |= WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED;
             }
             lp.gravity = Gravity.TOP | Gravity.START;
             lp.x = loc[0];
             lp.y = loc[1];
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
             wm.addView(v, lp);
-            v.attached = true;
             v.windowMode = true;
             v.ownWindowManager = wm;
-            windowManager = wm;
             Log.diag("POEM wm attached w=" + w + " h=" + h + " x=" + loc[0] + " y=" + loc[1]);
             return true;
         } catch (Throwable t) {
@@ -470,34 +403,28 @@ final class PoemRuntime {
             return false;
         }
     }
-    private void detachOverlayView(OverlayView v) {
-        try {
-            if (v.windowMode) {
-                WindowManager wm = v == overlay ? windowManager : v.ownWindowManager;
-                if (wm != null) {
-                    wm.removeViewImmediate(v);
-                }
-            } else if (v.getParent() instanceof ViewGroup) {
-                ((ViewGroup) v.getParent()).removeView(v);
-            }
-        } catch (Throwable ignored) {
-
-        }
+    private boolean detachOverlayView(OverlayView v) {
+        // The engine has already suspended. Do not report our own detach as a system detach.
+        boolean wasReady = v.geometryReady;
         v.attached = false;
+        v.geometryReady = false;
+        try {
+            if (v.windowMode && v.ownWindowManager != null) {
+                v.ownWindowManager.removeViewImmediate(v);
+            } else if (v.getParent() instanceof ViewGroup parent) {
+                parent.removeView(v);
+            }
+        } catch (RuntimeException e) {
+            v.attached = v.isAttachedToWindow();
+            v.geometryReady = wasReady && v.attached;
+            Log.w("POEM overlay detach failed: " + e.getClass().getSimpleName());
+            return false;
+        }
         v.windowMode = false;
         v.ownWindowManager = null;
+        return true;
     }
 
-    private void removeOverlay() {
-        if (overlay == null) {
-            return;
-        }
-        detachOverlayView(overlay);
-        overlay.running = false;
-        if (listener != null) {
-            listener.onOverlayDetached();
-        }
-    }
     private float measure(Paint paint, String text) {
         String key = text + '|' + paint.getTextSize() + '|'
                 + statusContainer.getResources().getDisplayMetrics().density;
@@ -509,54 +436,60 @@ final class PoemRuntime {
         measureCache.put(key, w);
         return w;
     }
-    final class OverlayView extends View implements Choreographer.FrameCallback {
+    final class OverlayView extends View implements Choreographer.FrameCallback, CrawlLayout.Font {
 
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint.FontMetrics fm = new Paint.FontMetrics();
         private final int[] locTmp = new int[2];
+        private final CrawlLayout layout = new CrawlLayout(this);
 
         Listener listener;
         boolean attached;
+        boolean geometryReady;
         boolean windowMode;
 
         WindowManager ownWindowManager;
         boolean running;
-        int viewW;
-        int viewH;
 
         private String text = "";
-        private float textWidth;
         private int speed = PoemConfig.SPEED_DEFAULT;
         private boolean bobEnabled;
         private long startNs;
+        private float baseLeft;
         private long nextTargetNs;
         private long frameIntervalNs;
         private float lastLeft;
-        private float lastTop;
         private float lastRight;
-        private float lastBottom;
         private float currentLeft;
         private float baseline;
-
-        private float baseBaseline;
 
         private float bobOffsetPx;
         private float currentTop;
         private float currentRight;
         private float currentBottom;
 
-        int screenOriginX;
-        int screenOriginY;
-
-        void refreshScreenOrigin() {
-            getLocationOnScreen(locTmp);
-            screenOriginX = locTmp[0];
-            screenOriginY = locTmp[1];
+        // The fallback window has explicit pixel bounds rather than MATCH_PARENT.
+        private boolean syncWindowBounds() {
+            if (!windowMode || ownWindowManager == null
+                    || !(getLayoutParams() instanceof WindowManager.LayoutParams lp)) return false;
+            int w = statusWidth(), h = statusHeight();
+            statusContainer.getLocationOnScreen(locTmp);
+            if (lp.width == w && lp.height == h && lp.x == locTmp[0] && lp.y == locTmp[1]) return false;
+            WindowManager.LayoutParams updated = new WindowManager.LayoutParams();
+            updated.copyFrom(lp);
+            updated.width = w;
+            updated.height = h;
+            updated.x = locTmp[0];
+            updated.y = locTmp[1];
+            ownWindowManager.updateViewLayout(this, updated);
+            geometryReady = false;
+            requestLayout();
+            return true;
         }
+
         OverlayView(Context c) {
             super(c);
             paint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL));
-            paint.setTextSize(13f * c.getResources().getDisplayMetrics().scaledDensity);
             paint.setColor(Color.WHITE);
             paint.setDither(false);
             paint.setFilterBitmap(false);
@@ -573,45 +506,47 @@ final class PoemRuntime {
         final float[] segWidth = new float[HoleRects.MAX_HOLES + 1];
         private final float[] segText = new float[HoleRects.MAX_HOLES + 1];
         int segCount;
-        private float finishLeft;
 
-        void begin(String value, int speedPx, boolean bob, int w, int h, int color,
-                   List<HoleRects.Hole> holes) {
+        void begin(String value, int speedPx, boolean bob, int w, int h,
+                   ScrollPosition position) {
             text = value;
             speed = Math.max(PoemConfig.SPEED_MIN, speedPx);
             frameIntervalNs = FramePacer.intervalNsForSpeed(speed);
             bobEnabled = bob;
-            viewW = w;
-            viewH = h;
-            paint.setColor(color);
-            textWidth = PoemRuntime.this.measure(paint, value);
-            paint.getFontMetrics(fm);
-            startNs = System.nanoTime();
-            nextTargetNs = startNs;
-            lastLeft = w;
-            lastTop = 0f;
-            lastRight = w;
-            lastBottom = 0f;
-            currentLeft = w;
-            baseBaseline = (h - (fm.ascent + fm.descent)) / 2f;
-
-            bobOffsetPx = bob ? ((-1f + 2f * bobRandom.nextFloat()) * BOB_AMPLITUDE_PX) : 0f;
-            baseline = baseBaseline + bobOffsetPx;
-            currentTop = baseline + fm.ascent;
-            currentRight = w + textWidth;
-            currentBottom = baseline + fm.descent;
-            finishLeft = HoleRects.finishLeft(holes, textWidth);
-            refreshScreenOrigin();
+            bobOffsetPx = !bob ? 0f : position != null ? position.bobOffsetPx()
+                    : ((-1f + 2f * bobRandom.nextFloat()) * BOB_AMPLITUDE_PX);
+            updateGeometry(w, h);
+            baseLeft = layout.leftFor(position);
+            currentLeft = baseLeft;
+            currentRight = layout.right(baseLeft);
         }
 
-        void applyTextColor(int color) {
-            if (paint.getColor() == color) {
-                return;
-            }
-            paint.setColor(color);
-            if (attached) {
-                invalidate();
-            }
+        @Override public float resolvePx(float sp) {
+            return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp,
+                    statusContainer.getResources().getDisplayMetrics());
+        }
+
+        @Override public CrawlLayout.Line measureLine(String value, float px) {
+            paint.setTextSize(px);
+            paint.getFontMetrics(fm);
+            return new CrawlLayout.Line(PoemRuntime.this.measure(paint, value), fm.ascent, fm.descent);
+        }
+
+        private boolean updateGeometry(int w, int h) {
+            Resources host = statusContainer.getResources();
+            getLocationOnScreen(locTmp);
+            return layout.update(text, host.getDisplayMetrics().density, host.getConfiguration().fontScale,
+                    w, h, locTmp[0], locTmp[1], holeList);
+        }
+
+        ScrollPosition position() {
+            return layout.position(currentLeft, bobOffsetPx);
+        }
+
+        void rebase(ScrollPosition position) {
+            baseLeft = layout.leftFor(position);
+            startNs = 0L;
+            publishPosition(baseLeft);
         }
 
         void clearText() {
@@ -619,7 +554,6 @@ final class PoemRuntime {
                 return;
             }
             text = "";
-            textWidth = 0f;
             segCount = 0;
             if (attached) {
                 invalidate();
@@ -631,8 +565,7 @@ final class PoemRuntime {
                 return;
             }
             running = true;
-            startNs = System.nanoTime();
-            nextTargetNs = startNs;
+            startNs = 0L;
             frameIntervalNs = FramePacer.intervalNsForSpeed(speed);
             Choreographer.getInstance().postFrameCallback(this);
         }
@@ -644,6 +577,10 @@ final class PoemRuntime {
         public void doFrame(long frameTimeNanos) {
             if (!running || !attached) {
                 return;
+            }
+            if (startNs == 0L) {
+                startNs = frameTimeNanos;
+                nextTargetNs = frameTimeNanos;
             }
             long t0 = SystemClock.elapsedRealtimeNanos();
             updateFrame(frameTimeNanos);
@@ -660,72 +597,47 @@ final class PoemRuntime {
                 nextTargetNs = frameTimeNanos + frameIntervalNs;
                 skippedFrames++;
             }
-            long delayNs = nextTargetNs - frameTimeNanos;
-            long delayMs = delayNs <= 0 ? 0 : (delayNs + 999_999L) / 1_000_000L;
+            long delayMs = FramePacer.callbackDelayMs(nextTargetNs, System.nanoTime());
             Choreographer.getInstance().postFrameCallbackDelayed(this, delayMs);
         }
 
         private void updateFrame(long frameTimeNanos) {
-            long elapsed = frameTimeNanos - startNs;
-            if (elapsed < 0) {
-                elapsed = 0;
-            }
+            long elapsed = Math.max(0L, frameTimeNanos - startNs);
             float traveled = speed * (elapsed / 1_000_000_000f);
-            float left = viewW - traveled;
-            float width = textWidth;
-
-            boolean finished = left < finishLeft;
+            float left = baseLeft - traveled;
+            boolean finished = left < layout.finishLeft;
             if (!finished && Math.abs(left - currentLeft) < MIN_DRAW_DELTA_PX) {
                 skippedFrames++;
                 return;
             }
-            float base = baseBaseline + (bobEnabled ? bobOffsetPx : 0f);
-            float top = base + fm.ascent;
-            float bottom = base + fm.descent;
-            float right = left + width;
-            lastLeft = currentLeft;
-            lastTop = currentTop;
-            lastRight = currentRight;
-            lastBottom = currentBottom;
-            currentLeft = left;
-            baseline = base;
-            currentTop = top;
-            currentRight = right;
-            currentBottom = bottom;
-
             frameCount++;
-
-            if (wormholeSegmentsReady()) {
-                segCount = HoleRects.wormholeSegments(holeList, currentLeft, currentRight,
-                        screenOriginX, segScreen, segText, segWidth, segScreen.length);
-            } else {
-                segCount = 0;
-            }
-            if (listener != null) {
-
-                listener.onFrame(left, top, right, bottom);
-            }
-
+            publishPosition(left);
             int dl = (int) Math.floor(Math.min(lastLeft, currentLeft)) - 2;
             int dr = (int) Math.ceil(Math.max(lastRight, currentRight)) + 2;
-            if (dl < 0) {
-                dl = 0;
-            }
-            if (dr > viewW) {
-                dr = viewW;
-            }
-            if (dr > dl) {
-                invalidate(dl, 0, dr, viewH);
-            }
-
+            if (dl < 0) dl = 0;
+            if (dr > layout.width) dr = layout.width;
+            if (dr > dl) invalidate(dl, 0, dr, layout.height);
             if (finished) {
-                running = false;
-                Choreographer.getInstance().removeFrameCallback(this);
-                if (listener != null) {
-                    listener.onFinished();
-                }
+                stopFrame();
+                if (listener != null) listener.onFinished();
             }
         }
+
+        private void publishPosition(float left) {
+            lastLeft = currentLeft;
+            lastRight = currentRight;
+            currentLeft = left;
+            baseline = layout.baseline(bobEnabled ? bobOffsetPx : 0f);
+            currentTop = layout.top(baseline);
+            currentRight = layout.right(left);
+            currentBottom = layout.bottom(baseline);
+            segCount = wormholeSegmentsReady()
+                    ? HoleRects.wormholeSegments(holeList, currentLeft, currentRight,
+                            layout.screenOriginX, segScreen, segText, segWidth, segScreen.length)
+                    : 0;
+            if (listener != null) listener.onFrame(left, currentTop, currentRight, currentBottom);
+        }
+
         private boolean wormholeSegmentsReady() {
             for (int i = 0; i < holeList.size(); i++) {
                 HoleRects.Hole h = holeList.get(i);
@@ -765,7 +677,7 @@ final class PoemRuntime {
                 if (h == null || !h.valid() || !h.enabled || h.isWormhole()) {
                     continue;
                 }
-                canvas.clipOutRect(h.left - screenOriginX, 0f, h.right - screenOriginX, viewH);
+                canvas.clipOutRect(h.left - layout.screenOriginX, 0f, h.right - layout.screenOriginX, layout.height);
             }
 
             if (segCount > 0) {
@@ -775,7 +687,7 @@ final class PoemRuntime {
                         continue;
                     }
                     canvas.save();
-                    canvas.clipRect(segScreen[i], 0f, segScreen[i] + w, viewH);
+                    canvas.clipRect(segScreen[i], 0f, segScreen[i] + w, layout.height);
                     canvas.translate(segScreen[i] - segText[i], 0f);
                     canvas.drawText(text, currentLeft, baseline, paint);
                     canvas.restore();
@@ -793,6 +705,9 @@ final class PoemRuntime {
             if (text == null || text.isEmpty()) {
                 return;
             }
+            // The crawl already redraws. Consume the newest published color, without a separate invalidation.
+            int color = inkColor.getAsInt();
+            if (paint.getColor() != color) paint.setColor(color);
             drawTextWithHoles(canvas);
         }
 
@@ -800,18 +715,43 @@ final class PoemRuntime {
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
             attached = true;
-            refreshScreenOrigin();
-            if (listener != null) {
-                listener.onOverlayAttached();
+        }
+
+        @Override
+        protected void onConfigurationChanged(Configuration config) {
+            super.onConfigurationChanged(config);
+            if (running) requestLayout(); // Window-specific density/font changes need not resize the view.
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            super.onLayout(changed, left, top, right, bottom);
+            boolean wasReady = geometryReady;
+            geometryReady = getWidth() > 0 && getHeight() > 0;
+            if (running && geometryReady) {
+                ScrollPosition old = position();
+                boolean reflow = updateGeometry(statusWidth(), statusHeight());
+                if (changed || reflow) HolePuncher.refreshBounds();
+                if (reflow) {
+                    rebase(old); // Also publishes the new clipping band before drawing.
+                    invalidate();
+                }
             }
+            if (!wasReady && geometryReady && listener != null) listener.onOverlayReady();
         }
 
         @Override
         protected void onDetachedFromWindow() {
-            running = false;
+            boolean unexpected = attached;
             attached = false;
-            Choreographer.getInstance().removeFrameCallback(this);
+            geometryReady = false;
+            stopFrame();
             super.onDetachedFromWindow();
+            if (unexpected) {
+                windowMode = false;
+                ownWindowManager = null;
+                if (listener != null) listener.onOverlayDetached();
+            }
         }
     }
 }

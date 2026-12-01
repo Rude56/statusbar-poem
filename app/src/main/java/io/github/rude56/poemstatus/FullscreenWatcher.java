@@ -8,21 +8,9 @@ import android.view.WindowMetrics;
 /**
  * 全屏检测：状态栏不可见 = 全屏。
  *
- * <p>判据来自实测（MEIZU 20 Pro / Android 17），三阶段采样对比：
- * <pre>
- * 场景          getCurrentWindowMetrics()   StatusBarWindowView.getRootWindowInsets()
- * 桌面/锁屏      sbVis=true  sbTop=112        sbVis=false sbTop=0
- * 游戏全屏       sbVis=false sbTop=0          sbVis=false sbTop=0
- * 下滑唤出栏     sbVis=true  sbTop=112        sbVis=false sbTop=0
- * </pre>
- *
- * <p>右边那一路是上一版的错误做法：StatusBarWindowView 是状态栏 insets 的
- * <b>提供者</b>而不是消费者，它读自己给出去的 inset，值恒为 0 且一旦变 false
- * 就再也不更新 —— 于是经历一次锁屏/全屏后就被永久判成全屏，诗句再也不出来。
- *
- * <p>左边那一路是 SystemUI 自己窗口的消费方视角，
- * {@code WindowManager.getCurrentWindowMetrics().getWindowInsets()} 三阶段全部跟随，
- * 且下滑临时唤出时立刻回到 true。
+ * <p>StatusBarWindowView 是 insets 的提供者，不能用它自己的 root insets 判断状态栏是否可见。
+ * 使用窗口的 {@code WindowManager.getCurrentWindowMetrics().getWindowInsets()}，
+ * 这样临时下滑唤出状态栏时也能恢复播放。
  *
  * <p>规则（与用户确认过）：
  * <ul>
@@ -55,7 +43,7 @@ final class FullscreenWatcher {
      * 若注入没发生（hook 没触发等），就用反射拿 SystemUI 的 Application，
      * 避免全屏检测永久返回 null 导致该暂停时不暂停。
      */
-    private static Context context() {
+    static Context context() {
         Context ctx = appContext;
         if (ctx != null) {
             return ctx;

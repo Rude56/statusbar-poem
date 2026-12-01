@@ -4,8 +4,6 @@ public final class ConfigKeys {
     public static final String ENABLED = "enabled";
     public static final String SPEED_PX = "speedPx";
     public static final String CLOCK_SECONDS = "clockSeconds";
-    public static final String SHOW_AUTHOR = "showAuthor";
-    public static final String SHOW_SOURCE = "showSource";
     public static final String BOB_ENABLED = "bobEnabled";
     public static final String LANDSCAPE_PAUSE = "landscapePause";
     public static final String LOCKSCREEN_PAUSE = "lockscreenPause";
@@ -19,12 +17,11 @@ public final class ConfigKeys {
     public static final String HOLES_JSON = "holesJson";
     public static final String CONFIG_REVISION = "configRevision";
     public static final String DEBUG_LOG = "debugLog";
+    public static final String DEBUG_SESSION = "debugSession";
     public static final String[] ALL = {
             ENABLED,
             SPEED_PX,
             CLOCK_SECONDS,
-            SHOW_AUTHOR,
-            SHOW_SOURCE,
             BOB_ENABLED,
             LANDSCAPE_PAUSE,
             LOCKSCREEN_PAUSE,
@@ -36,7 +33,10 @@ public final class ConfigKeys {
             HOLES_JSON,
             CONFIG_REVISION,
             DEBUG_LOG,
+            DEBUG_SESSION,
     };
+
+    static final String NEW_INSTALL_DEFAULTS = "newInstallDefaults";
 
     public static final String PREFS_NAME = "poem_status_config";
 

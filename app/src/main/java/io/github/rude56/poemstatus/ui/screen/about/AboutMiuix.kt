@@ -71,8 +71,8 @@ import top.yukonga.miuix.kmp.blur.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
-import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
+import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import androidx.compose.ui.graphics.BlendMode as ComposeBlendMode
@@ -428,17 +428,23 @@ private fun AboutContent(
                             Color.Transparent,
                         ),
                     ) {
-                        SwitchPreference(
-                            title = stringResource(R.string.debug_log),
-                            summary = stringResource(R.string.debug_log_desc),
-                            checked = state.debugLog,
-                            onCheckedChange = actions.onSetDebugLog,
-                        )
-                        ArrowPreference(
-                            title = stringResource(R.string.export_log),
-                            summary = stringResource(R.string.export_log_desc),
-                            onClick = actions.onExportLog,
-                        )
+                        Column {
+                            SwitchPreference(
+                                title = stringResource(R.string.debug_log),
+                                summary = stringResource(R.string.debug_log_desc),
+                                checked = state.recording,
+                                enabled = !state.exporting,
+                                onCheckedChange = actions.onSetRecording,
+                            )
+                            androidx.compose.animation.AnimatedVisibility(visible = state.recording) {
+                                ArrowPreference(
+                                    title = stringResource(if (state.exporting) R.string.debug_log_exporting else R.string.debug_log_export),
+                                    summary = stringResource(R.string.debug_log_export_desc),
+                                    enabled = !state.exporting,
+                                    onClick = actions.onExportLog,
+                                )
+                            }
+                        }
                     }
                     Spacer(
                         Modifier.height(

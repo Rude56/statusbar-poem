@@ -1,5 +1,13 @@
 package io.github.rude56.poemstatus.ui.screen.library
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
@@ -32,11 +41,13 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.rude56.poemstatus.PoemItem
 import io.github.rude56.poemstatus.R
 import io.github.rude56.poemstatus.ui.component.miuix.WarningCard
+import io.github.rude56.poemstatus.ui.theme.LocalEnableFloatingBottomBar
 import io.github.rude56.poemstatus.ui.theme.LocalEnableBlur
 import io.github.rude56.poemstatus.ui.util.BlurredBar
 import io.github.rude56.poemstatus.ui.util.rememberBlurBackdrop
@@ -59,7 +70,6 @@ import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TopAppBar
-import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Add
@@ -82,6 +92,7 @@ fun LibraryMiuix(
 ) {
     val scrollBehavior = MiuixScrollBehavior()
     val marqueeActive = LocalMainPagerState.current.selectedPage == 1
+    val dockedAdd = LocalEnableFloatingBottomBar.current
     val enableBlur = LocalEnableBlur.current
     val backdrop = rememberBlurBackdrop(enableBlur)
     val blurActive = backdrop != null
@@ -107,23 +118,26 @@ fun LibraryMiuix(
             }
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = actions.onAdd,
-
-                modifier = Modifier.padding(end = 12.dp, bottom = 24.dp + bottomInnerPadding),
-            ) {
-                Icon(
-                    MiuixIcons.Add,
-                    contentDescription = stringResource(R.string.add_poem),
-                    tint = colorScheme.onPrimary,
-                )
+            if (!dockedAdd) {
+                FloatingActionButton(
+                    onClick = actions.onAdd,
+                    modifier = Modifier.padding(end = 12.dp, bottom = 24.dp + bottomInnerPadding),
+                ) {
+                    Icon(
+                        MiuixIcons.Add,
+                        contentDescription = stringResource(R.string.add_poem),
+                        tint = colorScheme.onPrimary,
+                    )
+                }
             }
         },
         popupHost = { },
 
         snackbarHost = {
             if (toast != null) {
-                Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                // With a docked add button there is no page FAB to lift the snackbar.
+                val bottom = if (dockedAdd) bottomInnerPadding else 0.dp
+                Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = bottom + 8.dp)) {
                     WarningCard(message = toast)
                 }
             }
@@ -209,8 +223,6 @@ fun LibraryMiuix(
                             PoemRow(
                                 marqueeActive = marqueeActive,
                                 marqueeSpeedPx = state.marqueeSpeedPx,
-                                showAuthor = state.showAuthor,
-                                showSource = state.showSource,
                                 poem = poem,
                                 index = state.indexById[poem.id] ?: 0,
                                 dragging = dragging,
@@ -227,7 +239,7 @@ fun LibraryMiuix(
                         }
                     }
 
-                    item { Spacer(Modifier.height(96.dp + bottomInnerPadding)) }
+                    item { Spacer(Modifier.height((if (dockedAdd) 12.dp else 96.dp) + bottomInnerPadding)) }
                 }
             }
         }
@@ -243,8 +255,6 @@ private fun PoemRow(
     index: Int,
     marqueeSpeedPx: Int,
     marqueeActive: Boolean,
-    showAuthor: Boolean,
-    showSource: Boolean,
     dragging: Boolean,
     dragOffsetPx: Float,
     onMeasured: (Float) -> Unit,
@@ -289,8 +299,6 @@ private fun PoemRow(
                 )
             },
         ) {
-            val display = poem.displayText(showAuthor, showSource)
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -303,7 +311,7 @@ private fun PoemRow(
                     modifier = Modifier.widthIn(min = 16.dp),
                 )
                 MarqueeText(
-                    text = display,
+                    text = poem.text,
                     modifier = Modifier.weight(1f),
                     style = MiuixTheme.textStyles.headline1.copy(
                         fontWeight = FontWeight.Medium,
@@ -364,12 +372,60 @@ private fun EmptyLibrary(actions: LibraryActions, bottomInnerPadding: Dp = 0.dp)
 }
 
 @Composable
+private fun LibraryDialogMiuix(
+    show: Boolean,
+    title: String,
+    summary: String,
+    onDismissRequest: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    WindowDialog(
+        show = show,
+        title = title,
+        summary = summary,
+        maxWidth = 680.dp,
+        outsideMargin = DpSize(8.dp, 12.dp),
+        insideMargin = DpSize(16.dp, 16.dp),
+        onDismissRequest = onDismissRequest,
+    ) {
+        // Size against the space left by the title, system bars and IME. Buttons keep their height.
+        Column(Modifier.fillMaxWidth().heightIn(max = 640.dp).fillMaxHeight(0.82f), content = content)
+    }
+}
+
+@Composable
+private fun LibraryPoemField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    readOnly: Boolean = false,
+) {
+    val shape = RoundedCornerShape(12.dp)
+    Box(modifier.fillMaxWidth().background(colorScheme.surfaceContainerHigh, shape).padding(12.dp)) {
+        if (value.isEmpty() && placeholder != null) {
+            Text(placeholder, color = colorScheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        // Unbounded horizontal measurement preserves hard line breaks without soft-wrapping poems.
+        // BasicTextField still manages the caret, selection and vertical scrolling within this viewport.
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxSize().horizontalScroll(rememberScrollState()),
+            readOnly = readOnly,
+            textStyle = MiuixTheme.textStyles.body1.copy(color = colorScheme.onSurface),
+            cursorBrush = SolidColor(colorScheme.primary),
+        )
+    }
+}
+
+@Composable
 private fun ImportDialog(
     visible: Boolean,
     state: LibraryUiState,
     actions: LibraryActions,
 ) {
-    WindowDialog(
+    LibraryDialogMiuix(
         show = visible,
         title = stringResource(
             if (state.batchMode) R.string.batch_edit_title else R.string.poem_import,
@@ -377,62 +433,60 @@ private fun ImportDialog(
         summary = stringResource(
             if (state.batchMode) R.string.batch_edit_desc else R.string.poem_import_desc,
         ),
-        maxWidth = 560.dp,
         onDismissRequest = actions.onCloseImport,
-        content = {
-            Column {
-                TextField(
-                    value = state.importText,
-                    onValueChange = actions.onImportTextChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = stringResource(R.string.poem_import_hint),
-                    useLabelAsPlaceholder = true,
+    ) {
+        LibraryPoemField(
+            value = state.importText,
+            onValueChange = actions.onImportTextChange,
+            placeholder = stringResource(R.string.poem_import_hint),
+            modifier = Modifier.weight(1f),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
 
-                    maxLines = 6,
-                    minLines = 6,
+            if (!state.batchMode) {
+                TextButton(
+                    text = stringResource(R.string.poem_import_from_file),
+                    onClick = actions.onPickImportFile,
+                    enabled = state.canPickImportFile,
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-
-                    if (!state.batchMode) {
-                        TextButton(
-                            text = stringResource(R.string.poem_import_from_file),
-                            onClick = actions.onPickImportFile,
-                        )
-                    }
-                    if (state.parsedCount > 0) {
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.poem_import_parsed, state.parsedCount),
-                            fontSize = MiuixTheme.textStyles.body2.fontSize,
-                            color = colorScheme.primary,
-                        )
-                    }
-                }
-                Row(
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.padding(top = 12.dp),
-                ) {
-                    TextButton(
-                        text = stringResource(R.string.cancel),
-                        onClick = actions.onCloseImport,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(20.dp))
-                    TextButton(
-                        text = stringResource(R.string.confirm),
-                        onClick = actions.onConfirmImport,
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                    )
-                }
             }
-        },
-    )
+            if (state.importChecking) {
+                Text(stringResource(R.string.poem_import_checking), color = colorScheme.onSurfaceVariantSummary)
+            } else if (state.importError != null) {
+                Text(state.importError, color = colorScheme.error)
+            } else if (state.parsedCount > 0) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.poem_import_parsed, state.parsedCount),
+                    fontSize = MiuixTheme.textStyles.body2.fontSize,
+                    color = colorScheme.primary,
+                )
+            }
+        }
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.padding(top = 12.dp),
+        ) {
+            TextButton(
+                text = stringResource(R.string.cancel),
+                onClick = actions.onCloseImport,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(20.dp))
+            TextButton(
+                text = stringResource(R.string.confirm),
+                onClick = actions.onConfirmImport,
+                enabled = state.canConfirmImport,
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+            )
+        }
+    }
 }
 
 @Composable
@@ -441,43 +495,36 @@ private fun ExportDialog(
     state: LibraryUiState,
     actions: LibraryActions,
 ) {
-    WindowDialog(
+    LibraryDialogMiuix(
         show = visible,
         title = stringResource(R.string.poem_export),
         summary = stringResource(R.string.poem_export_desc),
-        maxWidth = 560.dp,
         onDismissRequest = actions.onCloseExport,
-        content = {
-            Column {
-                TextField(
-                    value = state.exportText,
-                    onValueChange = { },
-                    modifier = Modifier.fillMaxWidth(),
-                    readOnly = true,
-
-                    maxLines = 6,
-                    minLines = 6,
-                )
-                Row(
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.padding(top = 12.dp),
-                ) {
-                    TextButton(
-                        text = stringResource(R.string.poem_export_file),
-                        onClick = actions.onExportFile,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(20.dp))
-                    TextButton(
-                        text = stringResource(R.string.poem_copy),
-                        onClick = actions.onCopyExport,
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                    )
-                }
-            }
-        },
-    )
+    ) {
+        LibraryPoemField(
+            value = state.exportText,
+            onValueChange = {},
+            readOnly = true,
+            modifier = Modifier.weight(1f),
+        )
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.padding(top = 12.dp),
+        ) {
+            TextButton(
+                text = stringResource(R.string.poem_export_file),
+                onClick = actions.onExportFile,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(20.dp))
+            TextButton(
+                text = stringResource(R.string.poem_copy),
+                onClick = actions.onCopyExport,
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+            )
+        }
+    }
 }
 
 @Composable

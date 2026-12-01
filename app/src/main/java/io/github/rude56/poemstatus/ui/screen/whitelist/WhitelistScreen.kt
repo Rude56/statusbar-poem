@@ -1,16 +1,21 @@
 package io.github.rude56.poemstatus.ui.screen.whitelist
 
 import android.content.Context
-import android.content.Intent
 import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.rude56.poemstatus.PauseAppInventory
 import io.github.rude56.poemstatus.AppState
 import io.github.rude56.poemstatus.ui.LocalUiMode
 import io.github.rude56.poemstatus.ui.UiMode
@@ -18,94 +23,64 @@ import io.github.rude56.poemstatus.ui.navigation3.LocalNavigator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private var cachedCatalog = WhitelistCatalog()
+
 @Composable
 fun WhitelistScreen() {
-    val context = LocalContext.current
+    val context = LocalContext.current.applicationContext
     val navigator = LocalNavigator.current
-    val cfg = AppState.config.value
-    var query by remember { mutableStateOf("") }
-    var apps by remember { mutableStateOf(AppState.installedApps.value) }
-    var loading by remember { mutableStateOf(apps.isEmpty()) }
-    LaunchedEffect(Unit) {
-        if (apps.isEmpty()) {
-            loading = true
-            apps = withContext(Dispatchers.IO) { loadApps(context) }
-            AppState.installedApps.value = apps
-            loading = false
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val whitelist = AppState.config.value.whitelist
+    var query by rememberSaveable { mutableStateOf("") }
+    var catalog by remember { mutableStateOf(cachedCatalog) }
+    var retry by remember { mutableIntStateOf(0) }
+    val changes by PauseAppInventory.changes.collectAsStateWithLifecycle()
+    LaunchedEffect(context, lifecycle, retry, changes) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val previous = catalog.copy(failed = false)
+            catalog = previous
+            val refreshed = withContext(Dispatchers.IO) { previous.loaded(loadApps(context)) }
+            catalog = refreshed
+            if (!refreshed.failed) cachedCatalog = refreshed
         }
     }
 
-    fun toggle(pkg: String, on: Boolean) {
-        val next = cfg.copy()
-        next.whitelist = if (on) (next.whitelist + pkg).distinct()
-        else next.whitelist.filterNot { it == pkg }
-        AppState.persist(context, next)
-    }
-
-    val selected = cfg.whitelist
-
-    val filtered = remember(query, apps, selected) {
-        val matched = apps.filter {
-            query.isBlank() ||
-                it.label.contains(query, true) ||
-                it.packageName.contains(query, true)
-        }
-        val selectedSet = selected.toHashSet()
-        matched.sortedWith(
-            compareBy<AppState.AppEntry> { if (it.packageName in selectedSet) 0 else 1 }
-                .thenBy { it.label.lowercase() }
-        )
-    }
-
+    val selected = remember(catalog.apps, whitelist) { catalog.selectedPackages(whitelist) }
+    val filtered = remember(catalog.apps, query, selected) { catalog.filtered(query, selected) }
     val state = WhitelistUiState(
         apps = filtered,
-        selected = selected.toSet(),
+        selected = selected,
         query = query,
-        loading = loading,
-        hasApps = apps.isNotEmpty(),
+        loading = catalog.apps == null && !catalog.failed,
+        failed = catalog.failed,
+        hasApps = catalog.apps?.isNotEmpty() == true,
     )
     val actions = WhitelistActions(
         onBack = { navigator.pop() },
         onQueryChange = { query = it },
-        onToggle = ::toggle,
+        onRetry = { retry++ },
+        onToggle = { pkg, checked ->
+            val latest = AppState.config.value
+            updatedWhitelist(latest.whitelist, pkg, checked)?.let { nextWhitelist ->
+                AppState.persist(context, latest.copy().apply { this.whitelist = nextWhitelist })
+            }
+        },
     )
-
     when (LocalUiMode.current) {
         UiMode.Miuix -> WhitelistMiuix(state, actions)
         UiMode.Material -> WhitelistMaterial(state, actions)
     }
 }
 
-private fun loadApps(context: Context): List<AppState.AppEntry> {
+private fun loadApps(context: Context): List<WhitelistApp>? {
     val pm = context.packageManager
-    val out = ArrayList<AppState.AppEntry>()
-    try {
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolved = pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
-        val seen = HashSet<String>()
-        for (ri in resolved) {
-            val pkg = ri.activityInfo?.packageName ?: continue
-            if (!seen.add(pkg)) continue
-            val appInfo: ApplicationInfo? = try {
-                pm.getApplicationInfo(pkg, 0)
-            } catch (t: Throwable) {
-                null
-            }
-            val label = appInfo?.let { pm.getApplicationLabel(it).toString() } ?: pkg
-            out.add(AppState.AppEntry(pkg, label))
+    val apps = PauseAppInventory.refreshList(context) ?: return null
+    return apps.distinctBy { it.packageName }.map { info: ApplicationInfo ->
+        val label = try {
+            pm.getApplicationLabel(info).toString().ifBlank { info.packageName }
+        } catch (_: RuntimeException) {
+            info.packageName
         }
-    } catch (t: Throwable) {
-
+        WhitelistApp(info.packageName, label)
     }
-    if (out.isEmpty()) {
-        try {
-            for (pi in pm.getInstalledApplications(PackageManager.MATCH_ALL)) {
-                if (pi.packageName == context.packageName) continue
-                out.add(AppState.AppEntry(pi.packageName, pm.getApplicationLabel(pi).toString()))
-            }
-        } catch (t: Throwable) {
-
-        }
-    }
-    return out.sortedBy { it.label.lowercase() }
 }

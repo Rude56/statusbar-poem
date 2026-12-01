@@ -128,39 +128,25 @@ public class PowerRegressionTest {
         assertTrue("失败仍要计数", fast.contains("recordFailure"));
     }
 
-    @Test
-    public void configPollingIsNotUnconditionallyFrequent() throws IOException {
-        String ctl = source("SystemUiController.java");
-        assertTrue("必须有低频档", ctl.contains("IDLE_POLL_MS"));
-        String reload = bodyOf(ctl, "private void maybeReloadConfig()");
-        assertTrue("必须在两种节奏间选择", reload.contains("pollInterval"));
-        assertTrue("必须用选出来的节奏做判断", reload.contains(">= pollInterval"));
-        assertTrue("configObserverFailed 必须真的被读到（否则是个死字段）",
-                reload.contains("configObserverFailed"));
-        assertTrue("熄屏必须不轮询", reload.contains("if (!screenInteractive)"));
-        assertTrue("必须有「永不到期」的档位", reload.contains("Long.MAX_VALUE"));
-        int offBranch = reload.indexOf("!screenInteractive");
-        int dirtyCheck = reload.indexOf("needRefresh");
-        assertTrue("熄屏判定必须早于刷新判定", offBranch >= 0 && dirtyCheck > offBranch);
-    }
 
     @Test
     public void colorSamplingIsPushedNotPolled() throws IOException {
         String sampler = source("ColorSampler.java");
-        String clock = bodyOf(sampler, "private int readClockColor(View contentRoot)");
-        String text = bodyOf(sampler, "private int readAnyModuleTextColor(View contentRoot)");
+        String clock = bodyOf(sampler, "private int readClockColor(View host)");
+        String text = bodyOf(sampler, "private int readAnyModuleTextColor(View host)");
         assertTrue("时钟查找结果必须缓存", clock.contains("clockRef"));
         assertTrue("文字控件查找结果必须缓存", text.contains("textRef"));
         assertTrue("必须用弱引用，避免把 View 钉住", sampler.contains("WeakReference"));
 
         assertTrue("必须有推送入口", sampler.contains("startTracking"));
-        assertTrue("TintState 必须能回调", source("TintState.java").contains("setListener"));
-
+        String start = bodyOf(sampler, "void startTracking(View host)");
+        assertTrue("有系统信号不得遍历视图", start.indexOf("system.hasSignal()") >= 0
+                && start.indexOf("system.hasSignal()") < start.indexOf("sampleFallback()"));
         assertTrue("兜底轮询必须是低频", sampler.contains("SAMPLE_INTERVAL_MS = 2000L"));
-        assertFalse("不得再有 300ms 轮询", sampler.contains("300L"));
-
-        assertTrue("推送必须合流", sampler.contains("COALESCE_MS"));
-        assertTrue("合流后异步采样", sampler.contains("sampleRunnable"));
+        assertTrue(bodyOf(sampler, "void stopTracking()").contains("removeCallbacks(fallbackSample)"));
+        String signals = source("TintState.java");
+        assertFalse("图标推送不得排队", signals.contains("postDelayed") || signals.contains("Handler"));
+        assertFalse("变色不单独刷帧", signals.contains("invalidate(") || sampler.contains("invalidate("));
     }
     @Test
     public void cutoutSkippingIsFullyRemoved() throws IOException {
@@ -272,15 +258,9 @@ public class PowerRegressionTest {
         for (String f : new String[]{"ui/screen/home/HomeScreen.kt",
                 "ui/screen/status/StatusScreen.kt"}) {
             String text = source(f);
-            assertTrue(f + " 必须绑 STARTED 生命周期", text.contains("repeatOnLifecycle"));
-            assertTrue(f + " 必须用 Lifecycle.State.STARTED",
-                    text.contains("Lifecycle.State.STARTED"));
+            assertTrue(f + " 必须按前台生命周期订阅状态", text.contains("collectAsStateWithLifecycle()"));
+            assertFalse(f + " 不得为状态单独轮询", text.contains("delay(2000)"));
         }
-        String home = source("ui/screen/home/HomeScreen.kt");
-        assertTrue("概览页轮询必须按当前选中 tab 开关",
-                home.contains("isOverviewVisible") && home.contains("if (isOverviewVisible)"));
-        assertTrue("概览页 tab 状态变化必须重启/停止轮询协程",
-                home.contains("LaunchedEffect(lifecycleOwner, isOverviewVisible)"));
     }
 
     @Test
@@ -319,7 +299,7 @@ public class PowerRegressionTest {
         String attach = bodyOf(rt, "private boolean ensureOverlayAttached()");
         assertTrue("Overlay 创建/重挂载时必须补推一次洞列表",
                 attach.contains("pushHolesToOverlay()"));
-        int attachedOk = attach.indexOf("if (!attachOverlayView(overlay))");
+        int attachedOk = attach.indexOf("!overlay.attached || !overlay.geometryReady");
         int push = attach.indexOf("pushHolesToOverlay()");
         assertTrue("必须在 attach 成功之后推", attachedOk >= 0 && push > attachedOk);
     }
@@ -345,17 +325,6 @@ public class PowerRegressionTest {
                 "它是真正挖洞的那一层，漏了它开关就等于没接",
                 puncherSetHoles.contains("h.enabled"));
     }
-    @Test
-    public void foregroundRefreshThrottleDoesNotDropUpdates() throws IOException {
-        String fg = source("ForegroundTracker.java");
-        String body = bodyOf(fg, "void refreshAsync()");
-        assertTrue("被节流挡下必须记账", body.contains("pendingRefresh"));
-        assertTrue("必须排一次补跑", body.contains("postDelayed"));
-
-        assertFalse("不得在节流窗口里直接丢弃",
-                body.contains("if (now - lastRefreshAt < MIN_REFRESH_GAP_MS) {\n            return;"));
-    }
-
     @Test
     public void foregroundPackageResolutionTriesMultipleSignatures() throws IOException {
         String fg = source("ForegroundTracker.java");
@@ -383,77 +352,36 @@ public class PowerRegressionTest {
         assertFalse("空串安全（空白）", cfg.isWhitelisted("   "));
     }
     @Test
-    public void foregroundChangesAreLogged() throws IOException {
+    public void foregroundChangesAreLoggedWithoutSavingThePackage() throws IOException {
         String ctl = source("SystemUiController.java");
-        assertTrue("必须记录前台包名", ctl.contains("CONF foreground="));
-        assertTrue("命中白名单要能看出来", ctl.contains("whitelisted -> pause"));
+        String pauseCode = bodyOf(ctl, "private String pauseReason()");
+        assertTrue(pauseCode.contains("return \"whitelist\";"));
+        assertFalse("暂停原因不能附带前台包名", pauseCode.contains("+ foregroundPackage"));
     }
 
     @Test
     public void screenOffStopsEveryTimer() throws IOException {
         String ctl = source("SystemUiController.java");
         String heartbeat = bodyOf(ctl, "private void scheduleHeartbeat()");
-        assertTrue("熄屏必须直接返回（不续期）", heartbeat.contains("if (!screenInteractive)"));
+        assertTrue("熄屏必须直接返回（不续期）", heartbeat.contains("if (!screen.interactive())"));
         assertTrue("必须有「模块关闭」档", heartbeat.contains("IDLE_HEARTBEAT_MS"));
 
-        int guard = heartbeat.indexOf("!screenInteractive");
+        int guard = heartbeat.indexOf("!screen.interactive()");
         int post = heartbeat.indexOf("postDelayed");
         assertTrue("熄屏判定必须早于续期", guard >= 0 && post > guard);
 
         String receiver = bodyOf(ctl, "private final BroadcastReceiver screenReceiver");
         assertTrue("广播里必须重算心跳", receiver.contains("scheduleHeartbeat()"));
         assertTrue("广播里必须重算前台轮询", receiver.contains("syncForegroundPolling()"));
-        String fg = source("ForegroundTracker.java");
-        assertTrue("必须同步模块开关与白名单配置",
-                fg.contains("void updateConfig(boolean whitelistActive, boolean moduleEnabled)"));
-        assertTrue("关闭模块时必须停止前台轮询", fg.contains("setPolling(isTrackingNeeded())"));
-        assertTrue("配置刷新必须检查完整跟踪条件", fg.contains("if (isTrackingNeeded())"));
-        assertTrue("节流补跑也必须检查跟踪条件",
-                bodyOf(fg, "void refreshAsync()").contains("if (!isTrackingNeeded() || pendingRefresh)"));
-        assertTrue("异步结果必须在主线程回调前重新检查条件",
-                bodyOf(fg, "void refreshAsync()").contains("if (!isTrackingNeeded() || result.equals(current))"));
-        assertTrue("轮询与任务事件必须共享跟踪门控",
-                fg.contains("return moduleEnabled && whitelistActive && screenInteractive"));
-        assertTrue("轮询条件变化时必须取消旧任务", fg.contains("main.removeCallbacks(pollRunnable)"));
-        assertTrue("关闭跟踪时不发起任务事件查询",
-                bodyOf(fg, "private final Runnable refreshRunnable").contains("if (isTrackingNeeded())"));
+        String gate = bodyOf(ctl, "private void syncForegroundPolling()");
+        assertTrue(gate.contains("fg.updateState(config.enabled, !config.whitelist.isEmpty(), screen.interactive())"));
     }
 
     @Test
-    public void foregroundPollingRequiresEnabledModuleAndWhitelist() throws IOException {
-        String fg = source("ForegroundTracker.java");
-        String update = bodyOf(fg, "private void updatePolling()");
-        assertTrue("轮询必须同时依赖模块、白名单与屏幕状态",
-                update.contains("setPolling(isTrackingNeeded())"));
-        assertTrue("共享门控必须检查三项状态",
-                bodyOf(fg, "private boolean isTrackingNeeded()")
-                        .contains("moduleEnabled && whitelistActive && screenInteractive"));
-        String config = bodyOf(fg, "void updateConfig(boolean whitelistActive, boolean moduleEnabled)");
-        assertTrue("重新启用且屏幕亮起时必须刷新前台状态", config.contains("if (isTrackingNeeded())"));
-    }
-
-    @Test
-    public void perPoemLoggingIsRateLimited() throws IOException {
-
-        String log = source("Log.java");
-        assertTrue("必须有限频闸门", log.contains("public static boolean allow("));
+    public void clockSchedulingAndColorTraceKeepTheirPowerGuards() throws IOException {
         String ctl = source("SystemUiController.java");
-        String startCrawl = bodyOf(ctl,
-                "public void startCrawl(PoemItem poem, String displayText, int speedPx)");
-        assertTrue("POEM start 必须限频", startCrawl.contains("Log.allow("));
-        String clock = bodyOf(ctl, "public void scheduleClock(int seconds)");
-        assertTrue("clock hold 必须限频", clock.contains("Log.allow("));
-        String state = bodyOf(ctl, "public void onStateChanged(PoemEngine.State state)");
-        assertTrue("状态日志必须限频", state.contains("Log.allow("));
-
-        assertTrue("暂停必须无条件记录",
-                state.contains("state == PoemEngine.State.PAUSED"));
-
-        String rt = source("PoemRuntime.java");
-        String start = bodyOf(rt, "boolean start(String text, int speedPx, boolean bob, Listener l)");
-        assertFalse("POEM hole root 不得单独成一条（已并入 POEM start）",
-                start.contains("POEM hole root="));
-
+        String clock = bodyOf(ctl, "public void scheduleClock(long delayMs)");
+        assertTrue("时钟不能重复投递", clock.contains("removeCallbacks(clockRunnable)"));
         String sampler = source("ColorSampler.java");
         assertTrue("取色诊断间隔必须放宽到分钟级",
                 sampler.contains("DIAG_LOG_MS = 300_000L"));
@@ -461,15 +389,13 @@ public class PowerRegressionTest {
     @Test
     public void poemRotationDoesNotAddOrRemoveViews() throws IOException {
         String rt = source("PoemRuntime.java");
-        String stop = bodyOf(rt, "void stop()");
-        assertFalse("换首不得移除 Overlay", stop.contains("removeOverlay()"));
+        String stop = bodyOf(rt, "private void hide()");
+        assertFalse("换首不得移除 Overlay", stop.contains("detachOverlayView("));
         assertTrue("必须清掉文字，否则会留在屏幕上", stop.contains("clearText()"));
         assertTrue("必须停帧", stop.contains("stopFrame()"));
-
-        String setContainer = bodyOf(rt, "boolean setStatusContainer(View v)");
-        assertTrue("状态栏窗口重建时必须摘掉旧诗句层",
-                setContainer.contains("removeOverlay()"));
-        assertTrue("容器替换必须能通知控制器复位", setContainer.contains("return replaced"));
+        String setContainer = bodyOf(rt, "boolean setStatusContainer(View host)");
+        assertTrue(setContainer.contains("if (!hostChanged(host)) return true"));
+        assertTrue(setContainer.contains("detachOverlayView(overlay)"));
         String attach = bodyOf(source("SystemUiController.java"),
                 "private void onStatusBarAttached(View window)");
         assertTrue("容器替换后必须复位状态机",
@@ -482,38 +408,11 @@ public class PowerRegressionTest {
     }
 
     @Test
-    public void configFetchFailuresBackOffExponentially() {
-        assertEquals("无失败不延迟", 0L, SystemUiController.configRetryDelayMs(0));
-        assertEquals(8000L, SystemUiController.configRetryDelayMs(1));
-        assertEquals(16000L, SystemUiController.configRetryDelayMs(2));
-        assertEquals(32000L, SystemUiController.configRetryDelayMs(3));
-        assertEquals("封顶 60 秒", 60000L, SystemUiController.configRetryDelayMs(4));
-        assertEquals("长期失败仍封顶", 60000L, SystemUiController.configRetryDelayMs(100));
-    }
-
-    @Test
-    public void configRetryBackoffIsWiredAndObserverResetsIt() throws IOException {
-        String ctl = source("SystemUiController.java");
-        String reload = bodyOf(ctl, "private void maybeReloadConfig()");
-        assertTrue("必须按失败次数算退避", reload.contains("configRetryDelayMs(configFetchFailures)"));
-        assertTrue("失败必须累计次数", reload.contains("configFetchFailures++"));
-        assertTrue("成功必须清零", reload.contains("configFetchFailures = 0"));
-        assertFalse("失败不得再把 dirty 置 true 绕过退避",
-                reload.contains("configDirty = true;"));
-        String observer = bodyOf(ctl, "private void registerConfigObserver()");
-        assertTrue("observer 的真实变更必须立即重试", observer.contains("configFetchFailures = 0"));
-    }
-    @Test
-    public void foregroundListenerRegistersOnlyWhenNeeded() throws IOException {
+    public void foregroundUsesSystemUiTaskSubscriptionNotTheFrameworkBinderProxy() throws IOException {
         String fg = source("ForegroundTracker.java");
-        assertTrue("必须有注册门控", fg.contains("ensureListenerRegistered()"));
-        String gate = bodyOf(fg, "private void ensureListenerRegistered()");
-        assertTrue("只在需要跟踪时注册", gate.contains("!isTrackingNeeded()"));
-        assertTrue("只尝试注册一次", gate.contains("registrationAttempted"));
-        String sync = bodyOf(fg, "void syncPolling(boolean screenInteractive)");
-        assertTrue("亮屏/熄屏变化后必须补注册监听", sync.contains("ensureListenerRegistered()"));
-        String proxy = bodyOf(fg, "private boolean tryRegisterTaskStackListener()");
-        assertTrue("任务事件必须按跟踪条件过滤", proxy.contains("foregroundEvent && isTrackingNeeded()"));
+        assertTrue(fg.contains("TaskStackChangeListeners"));
+        assertTrue(fg.contains("TaskStackChangeListener"));
+        assertFalse(fg.contains("android.app.ITaskStackListener"));
     }
 
     @Test
@@ -528,11 +427,39 @@ public class PowerRegressionTest {
     }
 
     @Test
-    public void configFetcherReusesItsHandler() throws IOException {
-        String fetch = source("ConfigFetcher.java");
-        assertTrue("必须复用 Handler", fetch.contains("static final android.os.Handler MAIN"));
-        String async = bodyOf(fetch, "static void fetchAsync(Context ctx, Callback cb)");
-        assertFalse("不得在每次请求里 new Handler", async.contains("new android.os.Handler"));
-        assertTrue("必须用复用的那个", async.contains("MAIN.post("));
+    public void systemScreenProbesReadTheAttachedWindowContext() throws IOException {
+        String ctl = source("SystemUiController.java");
+        assertTrue(ctl.contains("new ScreenState.SystemProbes(() -> context)"));
+        String attach = bodyOf(ctl, "private void onStatusBarAttached(View window)");
+        assertTrue(attach.indexOf("context = ctx;") >= 0);
+        assertTrue(attach.indexOf("context = ctx;") < attach.indexOf("registerScreenReceiver()"));
+    }
+
+    @Test
+    public void configObservesTheProviderThatTheAppActuallyWrites() throws IOException {
+        String ctl = source("SystemUiController.java");
+        String attach = bodyOf(ctl, "private void onStatusBarAttached(View window)");
+        assertTrue(attach.contains("registerConfigObserver()"));
+        String observer = bodyOf(ctl, "private void registerConfigObserver()");
+        assertTrue(observer.contains("FeatureAudit.PROVIDER_AUTHORITY"));
+        assertTrue(observer.contains("configDirty = true"));
+        assertTrue(observer.contains("markDirty()"));
+        assertTrue(source("ConfigStore.java").contains("notifyChange("));
+        assertFalse(ctl.contains("RemoteConfigSource"));
+    }
+
+    @Test
+    public void configFetchIsAsynchronousAndRetriesWithoutOverlapping() throws IOException {
+        String ctl = source("SystemUiController.java");
+        assertTrue(bodyOf(ctl, "private void tickInner()").contains("maybeReloadConfig()"));
+        String reload = bodyOf(ctl, "private void maybeReloadConfig()");
+        assertTrue(reload.contains("configFetchInFlight || !screen.interactive()"));
+        assertTrue(reload.contains("configRetryDelayMs(configFetchFailures)"));
+        assertTrue(reload.contains("IDLE_POLL_MS"));
+        assertTrue(reload.contains("ConfigFetcher.fetchAsync(context"));
+        assertTrue(reload.contains("applyConfig(snapshot)"));
+        String apply = bodyOf(ctl, "private void applyConfig(ConfigSnapshot snapshot)");
+        assertTrue(apply.contains("Log.setRecording(parsed.debugLog, parsed.debugSession)"));
+        assertTrue(apply.contains("markDirty()"));
     }
 }

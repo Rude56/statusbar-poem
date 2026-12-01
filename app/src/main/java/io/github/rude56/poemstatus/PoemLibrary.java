@@ -1,23 +1,26 @@
 package io.github.rude56.poemstatus;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
 import java.util.Set;
+import java.util.UUID;
 
 public final class PoemLibrary {
     public static final String ORDER_SEQUENTIAL = "sequential";
     public static final String ORDER_RANDOM = "random";
-    private static final String[][] BUILTIN = {
-            {"长风破浪会有时，直挂云帆济沧海。", "李白", "行路难"},
-            {"欲穷千里目，更上一层楼。", "王之涣", "登鹳雀楼"},
-            {"会当凌绝顶，一览众山小。", "杜甫", "望岳"},
-            {"黑发不知勤学早，白首方悔读书迟。", "颜真卿", "劝学"},
-            {"沉舟侧畔千帆过，病树前头万木春。", "刘禹锡", "酬乐天扬州初逢席上见赠"},
-            {"千磨万击还坚劲，任尔东西南北风。", "郑燮", "竹石"},
+    private static final String[] BUILTIN = {
+            "长风破浪会有时，直挂云帆济沧海。",
+            "欲穷千里目，更上一层楼。",
+            "会当凌绝顶，一览众山小。",
+            "黑发不知勤学早，白首方悔读书迟。",
+            "沉舟侧畔千帆过，病树前头万木春。",
+            "千磨万击还坚劲，任尔东西南北风。",
     };
 
     public static final int BUILTIN_COUNT = BUILTIN.length;
@@ -27,8 +30,8 @@ public final class PoemLibrary {
 
     public static List<PoemItem> defaults() {
         List<PoemItem> out = new ArrayList<>(BUILTIN_COUNT);
-        for (String[] row : BUILTIN) {
-            out.add(new PoemItem("", row[0], row[1], row[2], true));
+        for (String row : BUILTIN) {
+            out.add(new PoemItem("", row, true));
         }
         return out;
     }
@@ -44,7 +47,22 @@ public final class PoemLibrary {
         return defaultsJson();
     }
     public static List<PoemItem> load(boolean seeded, String json) {
-        return PoemItem.listFromJson(resolveInitial(seeded, json));
+        return dedupeById(PoemItem.listFromJson(resolveInitial(seeded, json)));
+    }
+
+    /** IDs are list keys; retain the first record if storage contains the same ID twice. */
+    public static List<PoemItem> dedupeById(List<PoemItem> items) {
+        if (items == null || items.isEmpty()) {
+            return items;
+        }
+        List<PoemItem> out = new ArrayList<>(items.size());
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (PoemItem p : items) {
+            if (p != null && seen.add(p.id)) {
+                out.add(p);
+            }
+        }
+        return out;
     }
     public static List<PoemItem> enabledOnly(List<PoemItem> items) {
         List<PoemItem> out = new ArrayList<>();
@@ -58,47 +76,80 @@ public final class PoemLibrary {
         return out;
     }
 
-    public static boolean isDuplicate(List<PoemItem> list, String text, String author, String source, String exceptId) {
-        String id = PoemItem.stableId(text, author, source);
-        if (exceptId != null && exceptId.equals(id)) {
-            return false;
+    static String normalizedBody(String text) {
+        return text == null ? "" : text.replace("\r\n", "\n").replace('\r', '\n').trim();
+    }
+
+    static PoemItem withUniqueId(PoemItem poem, Set<String> reserved) {
+        if (reserved.add(poem.id)) return poem;
+        String id;
+        do {
+            id = UUID.randomUUID().toString();
+        } while (!reserved.add(id));
+        return new PoemItem(id, poem.text, poem.enabled);
+    }
+
+    public static List<PoemItem> replaceFromBatch(List<PoemItem> existing, List<PoemItem> rows) {
+        var byBody = new HashMap<String, ArrayDeque<PoemItem>>();
+        Set<String> reserved = idSet(existing);
+        for (PoemItem poem : existing) {
+            byBody.computeIfAbsent(normalizedBody(poem.text), key -> new ArrayDeque<>()).add(poem);
         }
+        Set<String> usedBodies = new HashSet<>();
+        List<PoemItem> out = new ArrayList<>(rows.size());
+        for (PoemItem row : rows) {
+            String body = normalizedBody(row.text);
+            ArrayDeque<PoemItem> old = byBody.get(body);
+            boolean firstOfBody = usedBodies.add(body);
+            if (old != null && !old.isEmpty()) {
+                PoemItem prior = old.remove();
+                out.add(prior.text.equals(row.text) ? prior.withEnabled(row.enabled)
+                        : new PoemItem(prior.id, row.text, row.enabled));
+            } else if (firstOfBody) {
+                out.add(withUniqueId(row, reserved));
+            }
+        }
+        return out;
+    }
+
+    public static boolean isDuplicate(List<PoemItem> list, String text, String exceptId) {
+        String normalized = normalizedBody(text);
         if (list == null) {
             return false;
         }
         for (PoemItem p : list) {
-            if (p != null && id.equals(p.id)) {
+            if (p != null && !p.id.equals(exceptId) && normalized.equals(normalizedBody(p.text))) {
                 return true;
             }
         }
         return false;
     }
 
-    public static PoemItem add(List<PoemItem> list, String text, String author, String source) {
+    public static PoemItem add(List<PoemItem> list, String text) {
         String t = text == null ? "" : text.trim();
-        if (t.isEmpty()) {
+        if (t.isBlank() || list == null) {
             return null;
         }
-        if (isDuplicate(list, t, author, source, null)) {
+        if (isDuplicate(list, t, null)) {
             return null;
         }
-        PoemItem p = new PoemItem("", t, author, source, true);
+        PoemItem p = withUniqueId(new PoemItem("", t, true), idSet(list));
         list.add(p);
         return p;
     }
 
-    public static boolean edit(List<PoemItem> list, String id, String text, String author, String source) {
+    public static boolean edit(List<PoemItem> list, String id, String text) {
         String t = text == null ? "" : text.trim();
-        if (t.isEmpty() || list == null) {
-            return false;
-        }
-        if (isDuplicate(list, t, author, source, id)) {
+        if (t.isBlank() || list == null) {
             return false;
         }
         for (int i = 0; i < list.size(); i++) {
             PoemItem p = list.get(i);
             if (p.id.equals(id)) {
-                list.set(i, new PoemItem("", t, author, source, p.enabled));
+                if (!normalizedBody(p.text).equals(normalizedBody(t)) && isDuplicate(list, t, id)) {
+                    return false;
+                }
+                list.set(i, new PoemItem(p.id, t, p.enabled));
                 return true;
             }
         }
@@ -207,6 +258,11 @@ public final class PoemLibrary {
 
         public int cursor() {
             return cursor;
+        }
+
+        void anchor(String id) {
+            cursor = indexOf(source, id);
+            lastRandom = cursor;
         }
 
         public PoemItem next() {

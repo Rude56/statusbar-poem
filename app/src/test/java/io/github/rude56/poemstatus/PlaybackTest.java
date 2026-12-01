@@ -16,7 +16,7 @@ public class PlaybackTest {
     private static List<PoemItem> sample(int n) {
         List<PoemItem> list = new ArrayList<>();
         for (int i = 0; i < n; i++) {
-            list.add(new PoemItem("", "诗句" + i, "作者" + i, "出处" + i, true));
+            list.add(new PoemItem("", "诗句" + i, true));
         }
         return list;
     }

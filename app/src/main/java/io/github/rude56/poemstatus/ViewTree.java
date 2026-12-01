@@ -13,49 +13,35 @@ final class ViewTree {
             return null;
         }
 
-        View cached = cachedRoot;
-        if (cached != null && cachedWindow == window && cached.getParent() != null) {
+        View cached = cachedRoot == null ? null : cachedRoot.get();
+        // 不能用 getParent() 判活：View 被摘出窗口后它往往仍非 null。
+        if (cached != null && cached.isAttachedToWindow() && sameWindow(window)) {
             return cached;
         }
         View found = lookupContentRoot(window);
         if (found != null) {
-            cachedRoot = found;
-            cachedWindow = window;
+            cachedRoot = new java.lang.ref.WeakReference<>(found);
+            cachedWindow = new java.lang.ref.WeakReference<>(window);
+        } else {
+            clearContentRootCache();
         }
         return found;
     }
-    private static View cachedRoot;
-    private static View cachedWindow;
 
-    static View findByClassNameAny(String className) {
-        try {
-            Class<?> cls = Reflect.findClass("android.view.WindowManagerGlobal", null);
-            if (cls == null) {
-                return null;
-            }
-            java.lang.reflect.Method getInstance = Reflect.findMethod(cls, "getInstance");
-            if (getInstance == null) {
-                return null;
-            }
-            Object global = getInstance.invoke(null);
-            Object roots = Reflect.getField(global, "mViews");
-            if (!(roots instanceof java.util.List)) {
-                return null;
-            }
-            for (Object o : (java.util.List<?>) roots) {
-                if (!(o instanceof View)) {
-                    continue;
-                }
-                View hit = findByClass((View) o, className, 0);
-                if (hit != null) {
-                    return hit;
-                }
-            }
-        } catch (Throwable ignored) {
-
-        }
-        return null;
+    private static boolean sameWindow(View window) {
+        java.lang.ref.WeakReference<View> ref = cachedWindow;
+        return ref != null && ref.get() == window;
     }
+
+    /** 窗口重建时调用。 */
+    static void clearContentRootCache() {
+        cachedRoot = null;
+        cachedWindow = null;
+    }
+
+    // 必须是弱引用，否则整条状态栏 View 树会被静态字段永久持有。
+    private static java.lang.ref.WeakReference<View> cachedRoot;
+    private static java.lang.ref.WeakReference<View> cachedWindow;
 
     private static View lookupContentRoot(View window) {
         // 必须绑 status_bar_container：Compose 化状态栏的图标由它那一次绘制提交。
@@ -77,7 +63,7 @@ final class ViewTree {
     /**
      * 这个 View 是不是「整条状态栏」尺寸：占满屏宽、只有状态栏那么高。
      *
-     * <p>锁屏顶栏里也有一个 status_bar_container，但它只包住右侧图标区（实测 397px），
+     * <p>锁屏顶栏里的 status_bar_container 可能只包住右侧图标，
      * 用它挖洞会漏掉左侧运营商文字。所以锁屏必须挖整条。
      *
      * <p>判据全部按运行时实测尺寸，不写死任何机型的像素值：
@@ -149,9 +135,8 @@ final class ViewTree {
 
     /**
      * 状态栏高度（px）。取不到就按密度估算，不要写死某个机型的像素值。
-     *
-     * <p>写死 112 只在 1440x3200/640dpi 上成立；1080p 机型状态栏大约 66-84px，
-     * 1.5K/2K 机型差别更大，写死会让 isFullBar 之类的尺寸判断直接错掉。
+
+
      */
     static int statusBarHeightPx(View v) {
         if (v == null) {

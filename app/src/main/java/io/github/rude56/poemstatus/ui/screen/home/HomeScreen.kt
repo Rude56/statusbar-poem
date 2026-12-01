@@ -6,55 +6,45 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.platform.LocalContext
+import io.github.rude56.poemstatus.PauseAppInventory
+import io.github.rude56.poemstatus.effectivePackages
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import io.github.rude56.poemstatus.AppState
+import io.github.rude56.poemstatus.ConfigProvider
 import io.github.rude56.poemstatus.HoleRects
 import io.github.rude56.poemstatus.PoemLibrary
 import io.github.rude56.poemstatus.ui.LocalUiMode
 import io.github.rude56.poemstatus.ui.UiMode
-import io.github.rude56.poemstatus.ui.component.bottombar.LocalMainPagerState
 import io.github.rude56.poemstatus.ui.navigation3.LocalNavigator
 import io.github.rude56.poemstatus.ui.navigation3.Route
 import io.github.rude56.poemstatus.ui.util.TopTabScrollRegistry
-import io.github.rude56.poemstatus.ui.util.isConnected
-import io.github.rude56.poemstatus.ui.util.readSecondsAgo
-import kotlinx.coroutines.delay
 
 @Composable
 fun HomeScreen(bottomInnerPadding: Dp = 0.dp) {
     val navigator = LocalNavigator.current
     val cfg = AppState.config.value
     val poems = AppState.poems.value
-    val enabledPoems = poems.count { it.enabled }
-    val holes = HoleRects.parse(cfg.holesJson)
-    val mainPagerState = LocalMainPagerState.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val isOverviewVisible = mainPagerState.selectedPage == 0
-    var secondsAgo by remember { mutableLongStateOf(readSecondsAgo()) }
-    LaunchedEffect(lifecycleOwner, isOverviewVisible) {
-        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            secondsAgo = readSecondsAgo()
-            if (isOverviewVisible) {
-                while (true) {
-                    delay(2000)
-                    secondsAgo = readSecondsAgo()
-                }
-            }
-        }
-    }
+    val enabledPoems = remember(poems) { poems.count { it.enabled } }
+    val holes = remember(cfg.holesJson) { HoleRects.parse(cfg.holesJson) }
+    val phase by ConfigProvider.playbackState().collectAsStateWithLifecycle()
 
-    val connected = isConnected(secondsAgo)
+    val context = LocalContext.current.applicationContext
+    val names by PauseAppInventory.visibleNames.collectAsStateWithLifecycle()
+    val changes by PauseAppInventory.changes.collectAsStateWithLifecycle()
+    LaunchedEffect(changes, cfg.whitelist.isEmpty()) {
+        if (cfg.whitelist.isNotEmpty()) withContext(Dispatchers.IO) { PauseAppInventory.preload(context) }
+    }
+    val pauseCount = remember(cfg.whitelist, names) { effectivePackages(cfg.whitelist, names).size }
 
     val state = HomeUiState(
-        connected = connected,
-        secondsAgo = secondsAgo,
+        playbackPhase = phase,
         enabled = cfg.enabled,
         totalPoems = poems.size,
         enabledPoems = enabledPoems,
@@ -63,7 +53,9 @@ fun HomeScreen(bottomInnerPadding: Dp = 0.dp) {
         randomOrder = PoemLibrary.ORDER_RANDOM.equals(cfg.orderMode),
         holeCount = holes.size,
         holeEnabledCount = holes.count { it.enabled },
-        whitelistCount = cfg.whitelist.size,
+        whitelistCount = pauseCount,
+        lockscreenPause = cfg.lockscreenPause,
+        landscapePause = cfg.landscapePause,
     )
 
     val actions = HomeActions(

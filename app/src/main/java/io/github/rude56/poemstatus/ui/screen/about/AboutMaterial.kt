@@ -39,13 +39,12 @@ import androidx.compose.ui.layout.FixedScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.rude56.poemstatus.R
 import io.github.rude56.poemstatus.ui.component.material.ExpressiveScaffold
 import io.github.rude56.poemstatus.ui.component.material.SegmentedColumn
-import io.github.rude56.poemstatus.ui.component.material.SegmentedListItem
 import io.github.rude56.poemstatus.ui.component.material.SegmentedSwitchItem
+import io.github.rude56.poemstatus.ui.component.material.SegmentedListItem
 import io.github.rude56.poemstatus.ui.component.material.TopBarBackButton
 import io.github.rude56.poemstatus.ui.component.material.expressiveTopAppBarColors
 
@@ -127,40 +126,29 @@ fun AboutMaterial(
             item {
                 SegmentedColumn(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    content = listOf(
-                        {
+                    content = buildList {
+                        add {
                             SegmentedSwitchItem(
                                 title = stringResource(R.string.debug_log),
                                 summary = stringResource(R.string.debug_log_desc),
-                                checked = state.debugLog,
-                                onCheckedChange = actions.onSetDebugLog,
+                                checked = state.recording,
+                                enabled = !state.exporting,
+                                onCheckedChange = actions.onSetRecording,
                             )
-                        },
-                        {
+                        }
+                        if (state.recording) add {
                             SegmentedListItem(
                                 onClick = actions.onExportLog,
-                                leadingContent = {
-                                    Icon(Icons.Filled.Info, contentDescription = null)
-                                },
-                                headlineContent = { Text(stringResource(R.string.export_log)) },
-                                supportingContent = { Text(stringResource(R.string.export_log_desc)) },
+                                enabled = !state.exporting,
+                                headlineContent = { Text(stringResource(if (state.exporting) R.string.debug_log_exporting else R.string.debug_log_export)) },
+                                supportingContent = { Text(stringResource(R.string.debug_log_export_desc)) },
                             )
-                        },
-                    ),
+                        }
+                    },
                 )
             }
 
             item {
-                Text(
-                    text = stringResource(R.string.about_footer),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 32.dp, vertical = 16.dp),
-                )
-
                 Spacer(
                     Modifier.height(
                         WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +

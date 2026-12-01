@@ -2,11 +2,12 @@ package io.github.rude56.poemstatus;
 
 import android.content.BroadcastReceiver;
 import android.content.ComponentCallbacks;
-import android.database.ContentObserver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.Configuration;
+import android.database.ContentObserver;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -17,10 +18,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 
 import java.lang.ref.WeakReference;
-import java.util.ArrayList;
 import java.util.List;
-
-import io.github.libxposed.api.XposedInterface;
 
 final class SystemUiController {
     private static final long FALLBACK_POLL_MS = 2000L;
@@ -33,70 +31,124 @@ final class SystemUiController {
 
     private static SystemUiController instance;
 
-    private final XposedInterface xposed;
+    private final ModuleMain module;
+    private StatusBarWindows.Match windowMatch;
+    private boolean windowsExhausted;
+    private boolean tintHookReady, appearanceHookReady;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final PoemEngine engine;
-    private final PoemRuntime runtime = new PoemRuntime();
-    private final ColorSampler colorSampler = new ColorSampler();
+    private final PlaybackStatusReporter playbackStatus = new PlaybackStatusReporter(
+            LogExportChannel.source(handler.getLooper(), this::diagnosticCounters));
+    private final TintState tint = new TintState();
+    private final ColorSampler colorSampler = new ColorSampler(tint);
+    private final PoemRuntime runtime = new PoemRuntime(colorSampler::colorForDraw);
     private final FeatureGuard guard = new FeatureGuard();
     private WeakReference<View> statusRef = new WeakReference<>(null);
     private WeakReference<View> lockRef = new WeakReference<>(null);
     private Context context;
     private ForegroundTracker foreground;
     private PoemConfig config = new PoemConfig();
-    private List<PoemItem> enabledPoems = new ArrayList<>();
-    private String lastConfigJson = "";
-    private boolean configLoadedOnce;
-    private long lastConfigAttempt;
-    private boolean configFetchInFlight;
-    private int configFetchFailures;
-    private boolean screenInteractive = true;
-    private boolean landscape;
-    private Boolean lockscreenState = null;
-    private String foregroundPackage = "";
+    private List<PoemItem> enabledPoems = List.of();
+    private final ScreenState screen = new ScreenState(new ScreenState.SystemProbes(() -> context));
+    private ClassLoader bootClassLoader;
     private String lastHolesJson = null;
     private int lastHoleBarHeight = -1;
-    private boolean dirty;
+    private long nextTickAt = Long.MAX_VALUE;
+    private long tickBackoffUntil;
     private long lastStatLogAt;
+    private String lastClippedRoot;
     private int lastStatusBarWidth;
     private int lastStatusBarHeight;
-    private String lastLoggedState = "";
-    private String lastTickPauseReason = "";
-    private ContentObserver configObserver;
-    private boolean configObserverFailed = true;
-    private boolean configDirty = true;
+    private boolean hostConfigurationChanged;
+    private PlaybackTrace playbackTrace;
+
+    private static final long PILL_SAMPLE_INTERVAL_MS = 2_000L;
+    private String lastPillSample = "";
+    private String lastPillWindowSample = "";
+    private String lastPillNodeSample = "";
+    private String lastPillPixSample = "";
+    private String lastPillStateSample = "";
+    private WeakReference<Object> dynamicBarRef = new WeakReference<>(null);
+    private final Runnable pillSampleRunnable = new Runnable() {
+        @Override public void run() {
+            View bar = statusRef.get();
+            if (bar == null || !Log.debug()) return;
+            String line = PillProbe.sampleChipBounds(bar);
+            if (!line.equals(lastPillSample)) {
+                lastPillSample = line;
+                Log.diag(line);
+            }
+            String win = PillProbe.sampleWindowRoots();
+            if (!win.equals(lastPillWindowSample)) {
+                lastPillWindowSample = win;
+                Log.diag(win);
+            }
+            String nodes = PillProbe.sampleComposeNodes(bar);
+            if (!nodes.equals(lastPillNodeSample)) {
+                lastPillNodeSample = nodes;
+                Log.diag(nodes);
+            }
+            String pix = PillProbe.samplePixels(bar);
+            if (!pix.equals(lastPillPixSample)) {
+                lastPillPixSample = pix;
+                Log.diag(pix);
+            }
+            String st = PillProbe.stateOf(dynamicBarRef.get());
+            if (!st.equals(lastPillStateSample)) {
+                lastPillStateSample = st;
+                Log.diag(st);
+            }
+            handler.postDelayed(this, PILL_SAMPLE_INTERVAL_MS);
+        }
+    };
+
+    private void syncPillSampling() {
+        handler.removeCallbacks(pillSampleRunnable);
+        if (Log.debug() && windowsExhausted == false && statusRef.get() != null) {
+            handler.postDelayed(pillSampleRunnable, PILL_SAMPLE_INTERVAL_MS);
+        }
+    }
+    // Independent of drawing and foreground-app polling (the pause list may be empty).
+    private final Runnable layerSizeSample = new Runnable() {
+        @Override public void run() {
+            if (playbackTrace == null || !runtime.isRunning() || !screen.interactive()) return;
+            runtime.sampleLayerSize(playbackTrace.layerSize);
+            colorSampler.logDrawnColor();
+            handler.postDelayed(this, 1_000L);
+        }
+    };
+
+    private void syncLayerSizeSample() {
+        handler.removeCallbacks(layerSizeSample);
+        if (playbackTrace != null && runtime.isRunning()) handler.post(layerSizeSample);
+    }
 
     private final Runnable tickRunnable = new Runnable() {
         @Override
         public void run() {
-            dirty = false;
+            nextTickAt = Long.MAX_VALUE;
             tick();
         }
     };
 
-    private final Runnable clockRunnable = new Runnable() {
-        @Override
-        public void run() {
-            engine.onClockElapsed();
-        }
-    };
+    private final Runnable clockRunnable = this::markDirty;
 
     private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             String a = intent == null ? null : intent.getAction();
-            if (Intent.ACTION_SCREEN_OFF.equals(a)) {
-                screenInteractive = false;
-            } else if (Intent.ACTION_SCREEN_ON.equals(a) || Intent.ACTION_USER_PRESENT.equals(a)) {
-                screenInteractive = true;
+            boolean known = Intent.ACTION_SCREEN_OFF.equals(a)
+                    || Intent.ACTION_SCREEN_ON.equals(a)
+                    || Intent.ACTION_USER_PRESENT.equals(a);
+            if (!known) {
+                return;
             }
-
-            if (Intent.ACTION_SCREEN_OFF.equals(a) || Intent.ACTION_SCREEN_ON.equals(a)
-                    || Intent.ACTION_USER_PRESENT.equals(a)) {
-                lockscreenState = null;
-                refreshLockscreenState();
-            }
+            // 广播只负责触发重算：状态本身只由 ScreenState 从系统提供方读取。
+            screen.refreshInteractive();
+            refreshLockscreenState();
+            noteScreenForRecording();
+            if (!screen.interactive()) engine.pause("screen-off");
 
             scheduleHeartbeat();
 
@@ -108,6 +160,7 @@ final class SystemUiController {
     private final ComponentCallbacks configCallbacks = new ComponentCallbacks() {
         @Override
         public void onConfigurationChanged(Configuration newConfig) {
+            hostConfigurationChanged = true;
             markDirty();
         }
 
@@ -117,72 +170,99 @@ final class SystemUiController {
         }
     };
 
-    private SystemUiController(XposedInterface xposed) {
-        this.xposed = xposed;
+    private SystemUiController(ModuleMain module) {
+        this.module = module;
+        Log.attachDelivery(new LogDelivery(new LogDelivery.Timer() {
+            public void post(Runnable job, long ms) { handler.postDelayed(job, ms); }
+            public void cancel(Runnable job) { handler.removeCallbacks(job); }
+        }, () -> LogSink.flushIfDebug(diagnosticCounters())),
+                () -> "window=" + (windowMatch == null ? "unknown" : windowMatch.describe())
+                        + " configWatch=" + (configObserverFailed ? "poll" : "observer")
+                        + " tintHook=" + tintHookReady + " appearanceHook=" + appearanceHookReady);
 
         guard.setReporter(Log::w);
-        engine = new PoemEngine(new EngineHost());
+        engine = new PoemEngine(new EngineHost(), SystemClock::uptimeMillis);
     }
 
-    static void install(XposedInterface xposed, ClassLoader classLoader) {
+    static synchronized void install(ModuleMain module, ClassLoader classLoader) {
         if (instance != null) {
             return;
         }
-        instance = new SystemUiController(xposed);
-        instance.hook(FeatureAudit.SCOPE_PACKAGE, classLoader);
+        instance = new SystemUiController(module);
+        SystemUiController controller = instance;
+        if (Looper.myLooper() == controller.handler.getLooper()) controller.hook(classLoader);
+        else controller.handler.post(() -> controller.hook(classLoader));
     }
 
-    private void hook(String packageName, ClassLoader cl) {
-        try {
-            Class<?> cls = findStatusBarWindowClass(cl);
-            if (cls == null) {
-                Log.w("POEM hook: 状态栏窗口类未找到 (cl="
-                        + (cl == null ? "null" : "ok") + ")");
-                hookLockWindow(cl);
-                hookStatusBarTint(cl);
-                return;
+    private void after(java.lang.reflect.Method method,
+                       java.util.function.BiConsumer<Object, Object> callback) {
+        boolean hasArgs = method.getParameterCount() != 0;
+        module.hook(method).intercept(chain -> {
+            Object result = chain.proceed();
+            try {
+                callback.accept(chain.getThisObject(), hasArgs ? chain.getArg(0) : null);
+            } catch (Throwable t) {
+                Log.w("POEM hook callback failed: " + t.getClass().getSimpleName());
             }
-            Log.diag("POEM hook class=" + cls.getName() + " cl=" + cls.getClassLoader());
-            java.lang.reflect.Method onAttached = Reflect.findMethod(cls, "onAttachedToWindow");
-            if (onAttached == null) {
-                Log.w("POEM hook: onAttachedToWindow not found");
-                return;
-            }
-            xposed.hook(onAttached).intercept(chain -> {
-                Object result = chain.proceed();
-                try {
-                    onStatusBarAttached((View) chain.getThisObject());
-                } catch (Throwable t) {
-                    Log.w("POEM onAttached hook: " + t.getClass().getSimpleName());
-                }
-                return result;
-            });
-            Log.diag("POEM hook installed scope=" + packageName);
-        } catch (Throwable t) {
-            Log.w("POEM hook failed: " + t.getClass().getSimpleName());
-        }
+            return result;
+        });
+    }
+
+    private void hook(ClassLoader cl) {
+        bootClassLoader = cl;
+        if (!new StatusBarWindowHooks(handler).install(module, cl, (match, view) -> {
+            onStatusBarAttached(view);
+            windowMatch = match;
+        }, this::onWindowUnbound, this::onWindowsExhausted)) return;
         hookLockWindow(cl);
+        Log.diag(new PillProbe(bootClassLoader).run().describe());
+        hookDynamicBar(cl);
+        for (String line : PillProbe.inventoryAxDynamicBar(bootClassLoader)) Log.diag(line);
         hookStatusBarTint(cl);
     }
 
-    /**
-     * 找状态栏窗口类。
-     *
-     * <p>AOSP 13+ 是 {@code statusbar.window.StatusBarWindowView}，
-     * 更早的版本在 {@code statusbar.phone.StatusBarWindowView}，
-     * 部分 ROM 会改名或挪包。逐个候选尝试，都不中再按类名片段在已加载类里兜底。
-     */
-    private Class<?> findStatusBarWindowClass(ClassLoader cl) {
-        for (String name : new String[]{
-                "com.android.systemui.statusbar.window.StatusBarWindowView",
-                "com.android.systemui.statusbar.phone.StatusBarWindowView",
-                "com.android.systemui.statusbar.StatusBarWindowView"}) {
-            Class<?> cls = Reflect.findClass(name, cl);
-            if (cls != null) {
-                return cls;
+    private void hookDynamicBar(ClassLoader cl) {
+        try {
+            Class<?> cls = Reflect.findClass("com.android.systemui.axdynamicbar.ui.AxDynamicBarManager", cl);
+            if (cls == null) return;
+            java.lang.reflect.Method m = Reflect.findMethod(cls, "start");
+            if (m == null) {
+                Log.diag("PILL-STATE hook=missing-start");
+                return;
             }
+            module.hook(m).intercept(chain -> {
+                Object result = chain.proceed();
+                try {
+                    dynamicBarRef = new WeakReference<>(chain.getThisObject());
+                    Log.diag("PILL-STATE hook=on");
+                } catch (Throwable ignored) {
+                }
+                return result;
+            });
+        } catch (Throwable t) {
+            Log.w("POEM dynamic bar hook failed: " + t.getClass().getSimpleName());
         }
-        return null;
+    }
+
+    private void onWindowUnbound() {
+        statusRef.clear();
+        windowMatch = null;
+        if (!screen.locked() || config.lockscreenPause) engine.pause("view-unavailable");
+        markDirty();
+    }
+
+    private void onWindowsExhausted() {
+        windowsExhausted = true;
+        windowMatch = null;
+        statusRef.clear();
+        handler.removeCallbacks(tickRunnable);
+        handler.removeCallbacks(heartbeatRunnable);
+        handler.removeCallbacks(layerSizeSample);
+        handler.removeCallbacks(pillSampleRunnable);
+        engine.stop("view-unavailable");
+        if (foreground != null) foreground.updateState(false, false, false);
+        android.util.Log.w(FeatureAudit.TAG, "未找到可监听的状态栏窗口，保留原生状态栏");
+        handler.post(() -> playbackStatus.windowUnavailable(FullscreenWatcher.context()));
     }
 
     private void hookLockWindow(ClassLoader cl) {
@@ -199,16 +279,14 @@ final class SystemUiController {
                 if (m == null) {
                     continue;
                 }
-                xposed.hook(m).intercept(chain -> {
-                    Object result = chain.proceed();
+                after(m, (receiver, firstArg) -> {
                     try {
-                        View v = (View) chain.getThisObject();
+                        View v = (View) receiver;
                         lockRef = new WeakReference<>(v);
                         markDirty();
                     } catch (Throwable ignored) {
 
                     }
-                    return result;
                 });
                 Log.diag("POEM lock hook=" + name);
                 return;
@@ -219,18 +297,12 @@ final class SystemUiController {
     }
 
     private View activeHost() {
-        View lock = lockedHost();
-        if (lock != null) {
-            return lock;
-        }
-        return statusRef.get();
+        return screen.locked() && !config.lockscreenPause ? lockedHost() : statusRef.get();
     }
 
     /** 锁屏且未开启锁屏暂停时返回锁屏挂载容器，否则 null。 */
     private View lockedHost() {
-        Boolean locked = lockscreenState;
-        if (locked == null || !locked || config.lockscreenPause) {
-            lockRef = new WeakReference<>(null);
+        if (!screen.locked() || config.lockscreenPause) {
             return null;
         }
         View lock = lockRef.get();
@@ -238,221 +310,22 @@ final class SystemUiController {
             lock = findLockMountHost();
             lockRef = new WeakReference<>(lock);
         }
-        return lock != null && lock.isAttachedToWindow() ? lock : null;
+        return lock != null && lock.isShown() && lock.isAttachedToWindow() ? lock : null;
     }
 
-    /**
-     * 锁屏挖洞根：整条锁屏顶栏（1440x112），不是里面某个子容器。
-     *
-     * <p>实测结构（MEIZU Android 17）：
-     * <pre>
-     * SceneWindowRootView (1440x3200)          ← 诗句层挂在这里（第 9 个子 View）
-     *   └─ ComposeView -> AndroidComposeView -> AndroidViewsHandler
-     *         └─ ViewFactoryHolder (1440x112)
-     *               └─ KeyguardStatusBarView (1440x112)   ← 锁屏图标本体
-     *                     └─ status_bar_container (约397px 宽)  ← 只包右侧图标
-     * </pre>
-     *
-     * <p>挖 status_bar_container 会漏掉左侧运营商文字（实测就是这么回事），
-     * 所以锁屏必须挖整条 KeyguardStatusBarView。
-     *
-     * <p>关键约束：挖洞根必须是诗句层的<b>兄弟子树</b>，不能是它的祖先。
-     * 若用 SceneWindowRootView 本身，clipOutRect 会把诗句一起裁掉，
-     * 只能靠「抑制自己 + 根上补画」，同一帧画两遍 → 残影与卡顿。
-     */
-    private View lockOccludeRoot() {
-        View lock = lockedHost();
-        if (lock == null) {
-            return null;
-        }
-        View statusBar = findKeyguardStatusBar(lock);
-        if (statusBar == null) {
-            Log.diag("POEM lockRoot=none (KeyguardStatusBarView 未找到)");
-            return null;
-        }
-        if (HolePuncher.isAncestorOfOverlay(statusBar, overlayRef())) {
-            Log.w("POEM lockRoot rejected: 挖洞根是诗句层祖先");
-            return null;
-        }
-        return statusBar;
-    }
-
-    /**
-     * 锁屏顶栏图标所在的整条 View。
-     *
-     * <p>类名在不同 ROM 上不一样，按「可靠度递减」多路尝试：
-     * <ol>
-     *   <li>KeyguardStatusBarView（AOSP 13+ 与多数 ROM）</li>
-     *   <li>类名里含 KeyguardStatusBar / KeyguardStatus 的任意 View</li>
-     *   <li>ViewFactoryHolder（Compose 化的锁屏顶栏，部分 ROM 把图标直接放这里）</li>
-     *   <li>资源 id status_bar_container / keyguard_status_bar，且尺寸是整条</li>
-     *   <li>按尺寸在锁屏根里找「整条、顶部对齐」的候选</li>
-     * </ol>
-     * 全部要求 attached 且尺寸合理，避免拿到已销毁的旧实例。
-     */
-    private View findKeyguardStatusBar(View root) {
-        // 1. 精确类名
-        View v = ViewTree.findBySimpleName(root, "KeyguardStatusBarView", 0);
-        if (v == null) {
-            v = ViewTree.findBySimpleNameAny("KeyguardStatusBarView");
-        }
-        if (v != null && v.isAttachedToWindow() && ViewTree.isFullBar(v)) {
-            return v;
-        }
-        View exact = v;
-        // 2. 类名包含 KeyguardStatusBar（不同 ROM 可能加前缀/后缀）
-        View loose = ViewTree.findBySimpleNameContains(root, "KeyguardStatusBar");
-        if (loose == null) {
-            loose = ViewTree.findBySimpleNameContainsAny("KeyguardStatusBar");
-        }
-        if (loose != null && loose.isAttachedToWindow() && ViewTree.isFullBar(loose)) {
-            return loose;
-        }
-        // 3. Compose 容器
-        View holder = ViewTree.findBySimpleName(root, "ViewFactoryHolder", 0);
-        if (holder != null && holder.isAttachedToWindow() && ViewTree.isFullBar(holder)) {
-            return holder;
-        }
-        // 4. 资源 id（不同 ROM 命名不同，逐个试）
-        for (String id : new String[]{"status_bar_container", "keyguard_status_bar",
-                "keyguard_status_bar_container"}) {
-            View byId = ViewTree.findByResourceId(root, id);
-            if (byId != null && byId.isAttachedToWindow() && ViewTree.isFullBar(byId)) {
-                return byId;
-            }
-        }
-        // 5. 尺寸兜底：锁屏根里找顶部对齐、整条宽的矮 View
-        View band = ViewTree.findTopBand(root);
-        if (band != null && band.isAttachedToWindow()) {
-            return band;
-        }
-        // 6. 精确类名但不满足整条尺寸（老 ROM），只要挂着就用
-        if (exact != null && exact.isAttachedToWindow() && exact.getHeight() > 0) {
-            return exact;
-        }
-        if (loose != null && loose.isAttachedToWindow() && loose.getHeight() > 0) {
-            return loose;
-        }
-        return null;
-    }
+        private final LockHostFinder lockHost = new LockHostFinder(
+            () -> statusRef.get(), () -> lockRef.get(), () -> runtime.overlayView());
 
     private View overlayRef() {
         return runtime.overlayView();
     }
 
+    private View lockOccludeRoot(View lock) {
+        return lockHost.lockOccludeRoot(lock);
+    }
 
     private View findLockMountHost() {
-        View keyguard = findKeyguardRoot();
-        if (keyguard != null) {
-            View parent = keyguard.getParent() instanceof View
-                    ? (View) keyguard.getParent() : null;
-            if (parent instanceof ViewGroup && parent.isShown()) {
-                Log.diag("POEM lockMount=parent of Keyguard "
-                        + parent.getClass().getSimpleName());
-                return parent;
-            }
-            if (parent == null) {
-                Log.diag("POEM lockMount=Keyguard itself");
-                return keyguard;
-            }
-        }
-        View shade = findShadeWindow();
-        if (shade != null && shade.isShown()) {
-            Log.diag("POEM lockMount=Shade shown");
-            return shade;
-        }
-        if (shade != null) {
-            View p = shade.getParent() instanceof View ? (View) shade.getParent() : null;
-            if (p != null && p.isShown()) {
-                Log.diag("POEM lockMount=parent " + p.getClass().getSimpleName());
-                return p;
-            }
-        }
-        return null;
-    }
-
-    /** 锁屏挖洞根：真正的 keyguard 内容容器。 */
-    private View findKeyguardRoot() {
-        View v = ViewTree.findBySimpleNameAny("KeyguardRootView");
-        if (v != null && v.isAttachedToWindow()) {
-            return v;
-        }
-        View lock = lockRef.get();
-        if (lock instanceof ViewGroup) {
-            View inner = ViewTree.findBySimpleName(lock, "KeyguardRootView", 0);
-            if (inner != null && inner.isAttachedToWindow()) {
-                return inner;
-            }
-        }
-        View shade = findShadeWindow();
-        if (shade instanceof ViewGroup) {
-            View inner = ViewTree.findBySimpleName(shade, "KeyguardRootView", 0);
-            if (inner != null && inner.isAttachedToWindow()) {
-                return inner;
-            }
-        }
-        return null;
-    }
-
-    private View findShadeWindow() {
-        View hit = searchShadeFromAllRoots();
-        if (hit != null) {
-            return hit;
-        }
-        View status = statusRef.get();
-        if (status == null) {
-            return null;
-        }
-        for (String name : new String[]{
-                "com.android.systemui.shade.NotificationShadeWindowView",
-                "com.android.systemui.statusbar.phone.NotificationShadeWindowView",
-                "com.android.keyguard.KeyguardRootView"}) {
-            View v = ViewTree.findByClassName(status, name, 0);
-            if (v != null) {
-                return v;
-            }
-        }
-        return null;
-    }
-
-    private View searchShadeFromAllRoots() {
-        try {
-            Class<?> cls = Reflect.findClass("android.view.WindowManagerGlobal", null);
-            if (cls == null) {
-                return null;
-            }
-            java.lang.reflect.Method getInstance = Reflect.findMethod(cls, "getInstance");
-            if (getInstance == null) {
-                return null;
-            }
-            Object global = getInstance.invoke(null);
-            Object roots = Reflect.getField(global, "mViews");
-            if (!(roots instanceof java.util.List)) {
-                return null;
-            }
-            for (Object o : (java.util.List<?>) roots) {
-                if (!(o instanceof View)) {
-                    continue;
-                }
-                View rv = (View) o;
-                String simple = rv.getClass().getSimpleName();
-                if (simple.contains("NotificationShade") || simple.contains("KeyguardRoot")) {
-                    return rv;
-                }
-                View inner = ViewTree.findByClassName(rv,
-                        "com.android.systemui.shade.NotificationShadeWindowView", 0);
-                if (inner == null) {
-                    inner = ViewTree.findByClassName(rv,
-                            "com.android.systemui.statusbar.phone.NotificationShadeWindowView", 0);
-                }
-                if (inner != null) {
-                    return inner;
-                }
-            }
-        } catch (Throwable ignored) {
-
-        }
-        return null;
+        return lockHost.findLockMountHost();
     }
 
     private void hookStatusBarTint(ClassLoader cl) {
@@ -470,18 +343,18 @@ final class SystemUiController {
                 Log.w("POEM tint hook: applyIconTint not found");
                 return;
             }
-            xposed.hook(applyIconTint).intercept(chain -> {
-                Object result = chain.proceed();
+            var iconTintField = Reflect.byReceiver(cls, type -> Reflect.findField(type, "mIconTint"));
+            after(applyIconTint, (receiver, unused) -> {
+                // 锁屏时 DarkIconDispatcher 推的是桌面值，不适用。
+                if (screen.locked()) return;
+                java.lang.reflect.Field color = iconTintField.apply(receiver);
+                if (color == null) return;
                 try {
-                    Object v = Reflect.getField(chain.getThisObject(), "mIconTint");
-                    if (v instanceof Integer) {
-                        TintState.set((Integer) v);
-                    }
-                } catch (Throwable ignored) {
-
-                }
-                return result;
+                    if (color.getType() == int.class) tint.set(color.getInt(receiver));
+                    else if (color.get(receiver) instanceof Integer value) tint.set(value);
+                } catch (IllegalAccessException ignored) { /* appearance remains available */ }
             });
+            tintHookReady = true;
             Log.diag("POEM tint hook=on");
         } catch (Throwable t) {
             Log.w("POEM tint hook failed: " + t.getClass().getSimpleName());
@@ -582,41 +455,24 @@ final class SystemUiController {
      * 给「绘制入口」挂 clipOutRect。
      *
      * <p>不论是 dispatchDraw 还是 draw，拦截方式一致：进入前按诗句位置挖洞，
-     * 退出前恢复。只对 {@link HolePuncher#isRoot} 认定的那个实例生效，
+     * 退出前恢复。只对 {@link HolePuncher#isRootFast} 认定的那个实例生效，
      * 所以即使挂的是共用类，非挖洞根实例只是多一次引用比较。
      */
     private boolean hookDrawMethod(Class<?> owner, java.lang.reflect.Method method, String what) {
         try {
-            xposed.hook(method).intercept(chain -> {
-                Object self = chain.getThisObject();
-                // 热路径：先用 isRootFast 做整数比较挡掉绝大多数实例。
-                // 万一挖洞根是框架基类（见 hookChainFor 的告警），这里会被
-                // 全进程每个该类型 View 每次绘制调用一次，必须尽量便宜。
-                if (!(self instanceof View) || !HolePuncher.isRootFast((View) self)) {
+            module.hook(method).intercept(chain -> {
+                Object receiver = chain.getThisObject();
+                if (!(receiver instanceof View view) || !HolePuncher.isRootFast(view)
+                        || !(chain.getArg(0) instanceof android.graphics.Canvas canvas)) {
                     return chain.proceed();
                 }
-                View rootView = (View) self;
-                android.graphics.Canvas canvas = (android.graphics.Canvas) chain.getArg(0);
-
-                boolean clipped = false;
-                try {
-                    clipped = HolePuncher.beginClip(canvas, rootView);
-                } catch (Throwable ignored) {
-
-                }
+                int saved = HolePuncher.beginClip(canvas, view);
                 try {
                     return chain.proceed();
                 } finally {
-                    if (clipped) {
-                        try {
-                            HolePuncher.endClip(canvas);
-                        } catch (Throwable ignored) {
-
-                        }
-                    }
+                    if (saved >= 0) HolePuncher.endClip(canvas, saved);
                 }
             });
-            HolePuncher.installed = true;
             Log.diag("POEM hole hook=" + what + " on " + owner.getName());
             return true;
         } catch (Throwable t) {
@@ -645,28 +501,29 @@ final class SystemUiController {
                 Log.w("POEM appearance hook: onStatusBarAppearanceChanged not found");
                 return;
             }
-            xposed.hook(m).intercept(chain -> {
-                Object result = chain.proceed();
-                try {
-                    Object[] regions = (Object[]) chain.getArg(0);
-                    if (regions != null && regions.length > 0) {
-                        int appearance = 0;
-                        for (Object r : regions) {
-                            if (r == null) {
-                                continue;
-                            }
-                            Object v = Reflect.call(r, "getAppearance");
-                            if (v instanceof Integer) {
-                                appearance |= (Integer) v;
-                            }
+            Class<?> regionType = m.getParameterTypes()[0].getComponentType();
+            var appearanceGetter = Reflect.byReceiver(regionType, type -> Reflect.noArgMethod(type, "getAppearance"));
+            after(m, (receiver, firstArg) -> {
+                // 锁屏时 LightBarController 不推 appearance，任何收到的都是桌面值。
+                if (screen.locked()) return;
+                if (!(firstArg instanceof Object[] regions)) return;
+                boolean valid = false;
+                int flags = 0;
+                for (Object region : regions) {
+                    if (region == null) continue;
+                    java.lang.reflect.Method getter = appearanceGetter.apply(region);
+                    if (getter == null) continue;
+                    try {
+                        if (getter.invoke(region, (Object[]) null) instanceof Integer value) {
+                            flags |= value;
+                            valid = true;
+                            if ((flags & TintState.APPEARANCE_LIGHT_STATUS_BARS) != 0) break;
                         }
-                        TintState.setAppearance(appearance);
-                    }
-                } catch (Throwable ignored) {
-
+                    } catch (ReflectiveOperationException ignored) { /* skip an unreadable region */ }
                 }
-                return result;
+                if (valid) tint.setAppearance(flags);
             });
+            appearanceHookReady = true;
             Log.diag("POEM appearance hook=on");
         } catch (Throwable t) {
             Log.w("POEM appearance hook failed: " + t.getClass().getSimpleName());
@@ -686,16 +543,124 @@ final class SystemUiController {
         if (first) {
             registerScreenReceiver();
             registerForegroundTracker();
-            registerConfigObserver();
             registerConfigCallbacks();
+            registerConfigObserver();
         }
-        updateOrientation(window);
-        refreshCutout(window);
 
+        syncPillSampling();
         scheduleHeartbeat();
         markDirty();
-        handler.postDelayed(tickRunnable, 200L);
     }
+
+    private void registerConfigObserver() {
+        try {
+            Uri uri = Uri.parse("content://" + FeatureAudit.PROVIDER_AUTHORITY + "/config");
+            context.getContentResolver().registerContentObserver(uri, true,
+                    new ContentObserver(handler) {
+                        @Override
+                        public void onChange(boolean selfChange) {
+                            configDirty = true;
+                            configFetchFailures = 0;
+                            markDirty();
+                        }
+                    });
+            configObserverFailed = false;
+        } catch (RuntimeException t) {
+            Log.diag("CONF push=off fallback=poll");
+        }
+    }
+
+    private void maybeReloadConfig() {
+        if (context == null || configFetchInFlight || !screen.interactive()) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        long sinceAttempt = now - lastConfigAttempt;
+        if (configFetchFailures > 0 && sinceAttempt < configRetryDelayMs(configFetchFailures)) {
+            return;
+        }
+        long interval = configObserverFailed || FeatureAudit.SELF_PACKAGE.equals(foregroundPackage())
+                ? FALLBACK_POLL_MS : IDLE_POLL_MS;
+        if (configReady && !configDirty && sinceAttempt < interval) {
+            return;
+        }
+        lastConfigAttempt = now;
+        configDirty = false;
+        configFetchInFlight = true;
+        ConfigFetcher.fetchAsync(context, lastConfigDigest, result -> {
+            configFetchInFlight = false;
+            if (windowsExhausted) return;
+            if (result == null) {
+                if (Log.debug() && configFetchFailures == 0) Log.w("CONF read-failed; keeping last valid settings");
+                configFetchFailures = Math.min(configFetchFailures + 1, 4);
+                configDirty = true;
+                return;
+            }
+            if (Log.debug() && configFetchFailures > 0) Log.diag("CONF read-recovered");
+            configFetchFailures = 0;
+            ConfigSnapshot snapshot = result.snapshot();
+            if (snapshot != null) {
+                applyConfig(snapshot);
+                lastConfigDigest = snapshot.digest();
+            }
+            // Restore the live status if the settings app process was recreated.
+            playbackStatus.report(context, engine.state());
+            if (configDirty) {
+                markDirty();
+            }
+        });
+    }
+
+    static long configRetryDelayMs(int failures) {
+        if (failures <= 0) {
+            return 0L;
+        }
+        int shift = Math.min(failures - 1, 3);
+        return Math.min(CONFIG_RETRY_BASE_MS << shift, CONFIG_RETRY_MAX_MS);
+    }
+
+    private void applyConfig(ConfigSnapshot snapshot) {
+        PoemConfig parsed = snapshot.config();
+        if (Log.debug() && (!parsed.debugLog || !Log.recording().equals(parsed.debugSession))) {
+            if (foreground != null) Log.diag(foreground.diagnosticSummary());
+            Log.diag(frameDiagnostic());
+        }
+        if (Log.setRecording(parsed.debugLog, parsed.debugSession)) {
+            if (foreground != null) foreground.setMeasuring(Log.debug());
+            playbackTrace = Log.debug() ? new PlaybackTrace(Log::diag) : null;
+            syncLayerSizeSample();
+            if (playbackTrace != null) {
+                lastClippedRoot = null;
+                colorSampler.resetDiagnostics();
+                runtime.resetStats();
+                lastStatLogAt = System.currentTimeMillis();
+                playbackTrace.initial(engine.state(), engine.lastPauseReason(), runtime.diagnosticProgressPercent());
+            }
+            // 录制开始时记录一次，便于把胶囊状态和同一份原始日志对齐。
+            Log.diag(new PillProbe(bootClassLoader).run().describe());
+            for (String probeLine : PillProbe.inventoryAxDynamicBar(bootClassLoader)) Log.diag(probeLine);
+            View treeBar = statusRef.get();
+            if (treeBar != null) for (String treeLine : PillProbe.treeOf(treeBar)) Log.diag(treeLine);
+        }
+        enabledPoems = snapshot.enabledPoems();
+        config = parsed;
+        engine.configure(parsed, enabledPoems);
+        runtime.updateMotion(parsed.speedPx, parsed.bobEnabled);
+        configReady = true;
+        if (Log.debug()) Log.diag("CONF apply ver=" + parsed.configRevision
+                + " enabled=" + parsed.enabled
+                + " poems=" + enabledPoems.size()
+                + " speed=" + parsed.speedPx
+                + " clock=" + parsed.clockSeconds
+                + " lockPause=" + parsed.lockscreenPause
+                + " debug=" + parsed.debugLog);
+        Log.requestFlush();
+        syncForegroundPolling();
+        syncPillSampling();
+        scheduleHeartbeat();
+        markDirty();
+    }
+
     private void registerConfigCallbacks() {
         try {
             context.registerComponentCallbacks(configCallbacks);
@@ -707,28 +672,28 @@ final class SystemUiController {
     private void registerForegroundTracker() {
         try {
             foreground = new ForegroundTracker(context, pkg -> {
-                foregroundPackage = pkg;
-
-                if (Log.allow("foreground", 5000L)) {
-                    Log.diag("CONF foreground=" + pkg
-                            + (config.isWhitelisted(pkg) ? " (whitelisted -> pause)" : ""));
-                }
+                if (playbackTrace != null) playbackTrace.pauseApp(config.isWhitelisted(pkg));
                 markDirty();
             });
-            foregroundPackage = "";
-            foreground.updateConfig(!config.whitelist.isEmpty(), config.enabled);
+            foreground.setMeasuring(playbackTrace != null);
+            syncForegroundPolling();
         } catch (Throwable t) {
             Log.w("POEM foreground tracker failed: " + t.getClass().getSimpleName());
         }
     }
 
     private void syncForegroundPolling() {
+        if (windowsExhausted) return;
         ForegroundTracker fg = foreground;
         if (fg != null) {
-            fg.updateConfig(!config.whitelist.isEmpty(), config.enabled);
-            fg.syncPolling(screenInteractive);
+            fg.updateState(config.enabled, !config.whitelist.isEmpty(), screen.interactive());
+            if (playbackTrace != null) playbackTrace.pauseApp(config.isWhitelisted(fg.current()));
         }
     }
+    private String foregroundPackage() {
+        return foreground == null ? "" : foreground.current();
+    }
+
     private void registerScreenReceiver() {
         try {
             IntentFilter f = new IntentFilter();
@@ -736,8 +701,7 @@ final class SystemUiController {
             f.addAction(Intent.ACTION_SCREEN_ON);
             f.addAction(Intent.ACTION_USER_PRESENT);
             context.registerReceiver(screenReceiver, f, Context.RECEIVER_NOT_EXPORTED);
-            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
-            screenInteractive = pm == null || pm.isInteractive();
+            screen.refreshInteractive();
             refreshLockscreenState();
             registerKeyguardCallback();
         } catch (Throwable t) {
@@ -745,15 +709,19 @@ final class SystemUiController {
         }
     }
 
+    // 权限属于当前 SystemUI 进程，而非设置 App；没有权限时继续使用屏幕状态回调。
+    @android.annotation.SuppressLint("MissingPermission")
     private void registerKeyguardCallback() {
         try {
             android.app.KeyguardManager km =
                     (android.app.KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
-            if (km == null) {
+            if (km == null || context.checkSelfPermission(android.Manifest.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 return;
             }
+            // 监听只负责触发重算：locked 的值由 ScreenState.refreshLocked 从系统读取。
             km.addKeyguardLockedStateListener(context.getMainExecutor(), locked -> {
-                lockscreenState = locked;
+                refreshLockscreenState();
                 Log.diag("POEM keyguard resolve locked=" + locked);
                 markDirty();
             });
@@ -765,12 +733,16 @@ final class SystemUiController {
     }
 
     private void markDirty() {
-        if (dirty) {
-            return;
-        }
-        dirty = true;
+        scheduleTick(0L);
+    }
+
+    private void scheduleTick(long delayMs) {
+        if (windowsExhausted) return;
+        long runAt = Math.max(tickBackoffUntil, SystemClock.uptimeMillis() + delayMs);
+        if (runAt >= nextTickAt) return;
+        nextTickAt = runAt;
         handler.removeCallbacks(tickRunnable);
-        handler.post(tickRunnable);
+        handler.postAtTime(tickRunnable, runAt);
     }
 
     private final Runnable heartbeatRunnable = new Runnable() {
@@ -782,18 +754,27 @@ final class SystemUiController {
     };
 
     private void scheduleHeartbeat() {
+        if (windowsExhausted) return;
         handler.removeCallbacks(heartbeatRunnable);
-        if (!screenInteractive) {
+        if (!screen.interactive()) {
             return;
         }
         final long interval;
-        if (config.enabled || !configLoadedOnce) {
+        if (config.enabled || !configReady) {
             interval = HEARTBEAT_MS;
         } else {
             interval = IDLE_HEARTBEAT_MS;
         }
         handler.postDelayed(heartbeatRunnable, interval);
     }
+
+    private boolean configReady;
+    private boolean configDirty = true;
+    private boolean configObserverFailed = true;
+    private boolean configFetchInFlight;
+    private int configFetchFailures;
+    private long lastConfigAttempt;
+    private byte[] lastConfigDigest;
 
     private void noteStatusBarVisibility(View container) {
         boolean shown = container.isShown();
@@ -812,158 +793,68 @@ final class SystemUiController {
     private boolean lastBarShown = true;
     private int lastBarWindowVisibility = -1;
     private int lastBarVisibility = -1;
-    private void resampleColor() {
-        View status = statusRef.get();
-        if (status == null || !status.isAttachedToWindow()) {
-            return;
-        }
-        if (!runtime.isRunning()) {
-            return;
-        }
-        View root = ViewTree.findContentRoot(status);
-        if (root == null) {
-            return;
-        }
-        if (colorSampler.sample(status, root)) {
-            runtime.setTextColor(colorSampler.color());
-        }
-    }
 
     private void tick() {
         try {
             tickInner();
         } catch (Throwable t) {
-            // 任何异常都不能让心跳停掉：心跳一停，状态栏就永远没诗了。
-            Log.w("POEM tick threw: " + t.getClass().getSimpleName()
-                    + " @ " + t.getStackTrace().length);
-            try {
-                if (t.getStackTrace().length > 0) {
-                    StackTraceElement top = t.getStackTrace()[0];
-                    Log.w("POEM tick at " + top.getClassName() + "." + top.getMethodName()
-                            + ":" + top.getLineNumber());
-                }
-            } catch (Throwable ignored) {
-
-            }
-            markDirty();
+            tickBackoffUntil = SystemClock.uptimeMillis() + 1_000L;
+            handler.removeCallbacks(tickRunnable);
+            nextTickAt = Long.MAX_VALUE;
+            scheduleTick(1_000L);
+            engine.pause("tick-error");
+            Log.w("POEM tick failed: " + t.getClass().getSimpleName());
         }
     }
 
     private void tickInner() {
         refreshScreenInteractive();
         refreshLockscreenState();
-        View container = activeHost();
-        if (container == null || !container.isAttachedToWindow()) {
-            engine.pause("view-unavailable");
-            return;
-        }
-
-        if (container.getWidth() <= 0 || container.getHeight() <= 0) {
-            handler.removeCallbacks(tickRunnable);
-            handler.postDelayed(tickRunnable, 120L);
-            return;
-        }
-        boolean lockedNow = lockscreenState != null && lockscreenState;
-        if (Log.allow("mode-diag", 8_000L)) {
-            Log.diag("POEM mode locked=" + lockedNow
-                    + " lp=" + config.lockscreenPause);
-        }
-        // 只置标志，不拆挂载（拆挂载 = 解锁一闪一闪）。
-        runtime.setForceWindowMode(lockedNow && !config.lockscreenPause);
-        // 诗句层挂在哪里只由「在锁屏 / 不在锁屏」决定，不跟 activeHost 走。
-        // 否则锁屏 ↔ 解锁时容器来回换，每换一次就摘掉再加回来。
-        View mountHost = lockedNow ? container : statusRef.get();
-        if (mountHost == null) {
-            mountHost = container;
-        }
-        if (runtime.setStatusContainer(mountHost)) {
-            engine.pause("view-replaced");
-            handler.post(tickRunnable);
-            return;
-        }
-        View lockRoot = lockOccludeRoot();
-        runtime.setOccludeHost(lockRoot != null ? lockRoot : statusRef.get());
+        noteScreenForRecording();
         maybeReloadConfig();
-        updateOrientation(container);
+        String primaryPause = screen.primaryPauseReason(config.enabled, config.lockscreenPause);
+        if (primaryPause != null) {
+            engine.tick(true, primaryPause);
+            return;
+        }
+        View container = activeHost();
+        boolean directionChanged = container != null && container.isAttachedToWindow()
+                && screen.refreshOrientation(container.getResources().getConfiguration());
+        String reason = pauseReason();
+        if (reason != null) {
+            engine.tick(true, reason);
+            return;
+        }
+        if (container == null || !container.isAttachedToWindow() || !container.isShown()
+                || container.getWidth() <= 0 || container.getHeight() <= 0) {
+            engine.pause("view-unavailable");
+            // With no bound window, its next attach event wakes playback.
+            if (windowMatch != null || container != null) scheduleTick(250L);
+            return;
+        }
+        runtime.setForceWindowMode(screen.locked());
+        if (runtime.hostChanged(container)) {
+            engine.pause("view-replaced");
+            if (!runtime.setStatusContainer(container)) {
+                scheduleTick(1_000L);
+                return;
+            }
+        }
+        updateGeometry(container, directionChanged);
+        runtime.setOccludeHost(screen.locked() ? lockOccludeRoot(container) : container);
         noteStatusBarVisibility(container);
-        engine.configure(config, enabledPoems);
-        maybeLogStats();
         refreshCutout(container);
-        resampleColor();
-        String pauseReason = pauseReason();
-        if (pauseReason != null) {
-            if (!pauseReason.equals(lastTickPauseReason)) {
-                lastTickPauseReason = pauseReason;
-                Log.d("POEM tick pause=" + pauseReason + " enabled=" + config.enabled
-                        + " screen=" + screenInteractive + " locked=" + lockscreenState
-                        + " landscape=" + landscape
-                        + " fg=" + foregroundPackage);
-            }
-            engine.tick(true, pauseReason);
-        } else {
-            lastTickPauseReason = "";
-            engine.tick(false, "");
-        }
-        if (Log.allow("tick-diag", 8_000L)) {
-            View host = activeHost();
-            View st = statusRef.get();
-            String geo = "n/a";
-            if (st != null) {
-                int[] loc = new int[2];
-                st.getLocationOnScreen(loc);
-                android.graphics.Rect vis = new android.graphics.Rect();
-                boolean hasVis = st.getGlobalVisibleRect(vis);
-                geo = "y=" + loc[1]
-                        + " ty=" + st.getTranslationY()
-                        + " alpha=" + st.getAlpha()
-                        + " winVis=" + st.getWindowVisibility()
-                        + " vis=" + st.getVisibility()
-                        + " gVis=" + hasVis + ":" + vis.height()
-                        + " sway=" + statusBarInsetTop(st);
-            }
-            Log.diag("POEM diag screen=" + screenInteractive
-                    + " locked=" + lockscreenState
-                    + " host=" + (host == null ? "null" : host.getClass().getSimpleName())
-                    + " hostShown=" + (host != null && host.isShown())
-                    + " hostW=" + (host == null ? 0 : host.getWidth())
-                    + " hostH=" + (host == null ? 0 : host.getHeight())
-                    + " state=" + engine.state().name().toLowerCase(java.util.Locale.ROOT)
-                    + " reason=" + (pauseReason == null ? "none" : pauseReason)
-                    + " st[" + geo + "]");
-            Log.diag("POEM probe " + FullscreenProbe.probe(context, st));
-            Log.diag("POEM chain " + FullscreenProbe.chain(st));
-        }
-        // 全屏只是「状态栏看不见」，与锁屏是两回事：锁屏也算看不见，但诗句要显示。
-        Boolean fullscreen = FullscreenWatcher.changed();
-        if (fullscreen != null) {
-            Log.i("POEM fullscreen " + (fullscreen ? "on" : "off")
-                    + " (" + FullscreenWatcher.describe() + ")");
-        }
-    }
-
-    private static int statusBarInsetTop(View v) {
-        try {
-            android.view.WindowInsets insets = v.getRootWindowInsets();
-            if (insets == null) {
-                return -1;
-            }
-            return insets.getInsets(android.view.WindowInsets.Type.statusBars()).top;
-        } catch (Throwable ignored) {
-            return -2;
+        maybeLogStats();
+        engine.tick(false, "");
+        engine.onClockElapsed();
+        if (engine.state() == PoemEngine.State.PAUSED
+                && "view-unavailable".equals(engine.lastPauseReason())) {
+            scheduleTick(1_000L);
         }
     }
 
     private String pauseReason() {
-        if (!config.enabled) {
-            return "disabled";
-        }
-        if (!screenInteractive) {
-            return "screen-off";
-        }
-        boolean lockedNow = lockscreenState != null && lockscreenState;
-        if (config.lockscreenPause && lockedNow) {
-            return "lockscreen";
-        }
+        boolean lockedNow = screen.locked();
         // 全屏 = 状态栏被系统藏起来 = 没有地方放诗句。
         //
         // 判据用 SystemUI 自己窗口的 getCurrentWindowMetrics().getWindowInsets()，
@@ -974,109 +865,61 @@ final class SystemUiController {
         // 锁屏不适用此判据，由上面的 lockscreenPause 单独控制。
         if (!lockedNow) {
             Boolean fullscreen = FullscreenWatcher.statusBarHidden();
+            if (playbackTrace != null) playbackTrace.statusBarHidden(fullscreen);
             if (fullscreen != null && fullscreen) {
                 return "fullscreen";
             }
         }
-        if (landscape && config.landscapePause) {
+        if (screen.landscape() && config.landscapePause) {
             return "landscape";
         }
+        String foregroundPackage = foregroundPackage();
         if (config.isWhitelisted(foregroundPackage)) {
-            return "whitelist:" + foregroundPackage;
+            return "whitelist";
         }
         return null;
     }
+    /**
+     * 只信 {@code isInteractive()}。
+     *
+     * <p>早先这里用「显示器不是 OFF」和「状态栏窗口可见」把它翻回 true，
+     * 结果 AOD/锁屏时状态栏照样有窗口，熄屏期间还在跑动画。
+     */
     private void refreshScreenInteractive() {
-        if (context == null) {
-            return;
+        if (screen.refreshInteractive()) {
+            syncForegroundPolling();
+            scheduleHeartbeat();
         }
-        boolean on = screenInteractive;
-        try {
-            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
-            if (pm != null) {
-                on = pm.isInteractive();
-                if (!on) {
-                    android.hardware.display.DisplayManager dm =
-                            (android.hardware.display.DisplayManager)
-                                    context.getSystemService(Context.DISPLAY_SERVICE);
-                    android.view.Display d = dm == null
-                            ? null : dm.getDisplay(android.view.Display.DEFAULT_DISPLAY);
-                    if (d != null && d.getState() != android.view.Display.STATE_OFF) {
-                        on = true;
-                    }
-                }
-            }
-            View status = statusRef.get();
-            if (!on && status != null && status.isAttachedToWindow()
-                    && status.getWindowVisibility() == View.VISIBLE) {
-                on = true;
-            }
-        } catch (Throwable ignored) {
+    }
 
-        }
-        if (on != screenInteractive) {
-            screenInteractive = on;
-        }
+    private void noteScreenForRecording() {
+        if (playbackTrace != null) playbackTrace.screen(screen.interactive(), screen.locked());
     }
 
     private void refreshLockscreenState() {
-        Boolean locked = null;
-        if (context != null) {
-            try {
-                android.app.KeyguardManager km =
-                        (android.app.KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
-                if (km != null) {
-                    boolean uiLocked = km.isKeyguardLocked() || km.isDeviceLocked();
-                    View status = statusRef.get();
-                    boolean barHidden = status != null && !status.isShown();
-                    locked = uiLocked || barHidden;
-                    Log.diag("POEM keyguard locked=" + locked
-                            + " ui=" + uiLocked
-                            + " secure=" + km.isKeyguardSecure());
-                }
-            } catch (Throwable ignored) {
-                locked = null;
-            }
+        boolean wasLocked = screen.locked();
+        if (screen.refreshLocked()) {
+            // 锁屏时系统不推送 appearance/tint 事件，任何推送都是桌面值；兜底采样才是真实信号。
+            tint.setLockedMode(screen.locked());
         }
-        lockscreenState = locked == null ? Boolean.FALSE : locked;
     }
 
-    private void updateOrientation(View container) {
-        try {
-            int w = container.getWidth();
-            int h = container.getHeight();
-            boolean resized = false;
-            if (w != lastStatusBarWidth || h != lastStatusBarHeight) {
-                resized = lastStatusBarWidth > 0 && lastStatusBarHeight > 0;
-                lastStatusBarWidth = w;
-                lastStatusBarHeight = h;
-            }
-            Context ctx = container.getContext();
-            WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
-            Display d = wm == null ? null : wm.getDefaultDisplay();
-            boolean nowLandscape = false;
-            if (d != null) {
-                int rotation = d.getRotation();
-                nowLandscape = rotation == android.view.Surface.ROTATION_90
-                        || rotation == android.view.Surface.ROTATION_270;
-            }
-            boolean rotated = nowLandscape != landscape;
-            if (rotated) {
-                landscape = nowLandscape;
-            }
-            if (rotated || resized) {
-                runtime.onLayoutChanged();
-                lastHolesJson = null;
-                refreshCutout(container);
-            }
-        } catch (Throwable ignored) {
-
+    private void updateGeometry(View container, boolean directionChanged) {
+        int w = container.getWidth();
+        int h = container.getHeight();
+        boolean resized = w != lastStatusBarWidth || h != lastStatusBarHeight;
+        if (resized || directionChanged || hostConfigurationChanged) {
+            lastStatusBarWidth = w;
+            lastStatusBarHeight = h;
+            hostConfigurationChanged = false;
+            runtime.requestGeometryLayout();
+            if (directionChanged || resized) lastHolesJson = null;
         }
     }
 
     private void refreshCutout(View container) {
         // 容器高度取实测值；取不到时用系统状态栏高度，再不行按密度估算，
-        // 绝不写死某个机型的像素值（112 只对 1440x3200/640dpi 成立）。
+        // 状态栏高度取当前设备的资源，不写死像素值。
         int barH = container.getHeight();
         if (barH <= 0) {
             barH = ViewTree.statusBarHeightPx(container);
@@ -1098,103 +941,26 @@ final class SystemUiController {
         }
     }
 
-    private void maybeReloadConfig() {
-        long now = System.currentTimeMillis();
-        if (configFetchInFlight) {
-            return;
-        }
 
-        final long pollInterval;
-        if (!screenInteractive) {
 
-            pollInterval = Long.MAX_VALUE;
-        } else if (configObserverFailed || foregroundPackage.isEmpty()) {
-
-            pollInterval = FALLBACK_POLL_MS;
-        } else if (FeatureAudit.SELF_PACKAGE.equals(foregroundPackage)) {
-
-            pollInterval = FALLBACK_POLL_MS;
-        } else {
-            pollInterval = IDLE_POLL_MS;
-        }
-        boolean needRefresh = configDirty
-                || !configLoadedOnce
-                || now - lastConfigAttempt >= pollInterval;
-        if (!needRefresh) {
-            return;
-        }
-
-        if (configFetchFailures > 0
-                && now - lastConfigAttempt < configRetryDelayMs(configFetchFailures)) {
-            return;
-        }
-        lastConfigAttempt = now;
-        configDirty = false;
-        configFetchInFlight = true;
-        ConfigFetcher.fetchAsync(context, json -> {
-            configFetchInFlight = false;
-            if (json == null) {
-
-                if (configFetchFailures < Integer.MAX_VALUE) {
-                    configFetchFailures++;
-                }
-                return;
-            }
-            configFetchFailures = 0;
-            if (json.equals(lastConfigJson)) {
-                return;
-            }
-            lastConfigJson = json;
-            PoemConfig parsed = ConfigCodec.decode(json);
-            config = parsed;
-            Log.setDebug(parsed.debugLog);
-            enabledPoems = PoemLibrary.enabledOnly(PoemLibrary.load(parsed.poemsSeeded, parsed.poemsJson));
-            configLoadedOnce = true;
-            Log.diag("CONF apply ver=" + parsed.configRevision
-                    + " enabled=" + parsed.enabled
-                    + " poems=" + enabledPoems.size()
-                    + " speed=" + parsed.speedPx
-                    + " clock=" + parsed.clockSeconds
-                    + " lockPause=" + parsed.lockscreenPause
-                    + " debug=" + parsed.debugLog);
-            if (foreground != null) {
-                foreground.updateConfig(!parsed.whitelist.isEmpty(), parsed.enabled);
-                foreground.syncPolling(screenInteractive);
-            }
-            markDirty();
-        });
+    private String frameDiagnostic() {
+        return "FRAME sample rendered=" + runtime.frameCount() + " skipped=" + runtime.skippedFrames()
+                + " avgUpdateUs=" + runtime.avgFrameCostUs();
     }
 
-    static long configRetryDelayMs(int failures) {
-        if (failures <= 0) {
-            return 0L;
-        }
-        int shift = Math.min(failures - 1, 3);
-        long delay = CONFIG_RETRY_BASE_MS << shift;
-        return Math.min(delay, CONFIG_RETRY_MAX_MS);
+    private String diagnosticCounters() {
+        String frames = frameDiagnostic();
+        return foreground == null ? frames : foreground.diagnosticSummary() + "\n" + frames;
     }
 
-    private void registerConfigObserver() {
-        try {
-            android.net.Uri uri = android.net.Uri.parse("content://" + FeatureAudit.PROVIDER_AUTHORITY + "/config");
-            configObserver = new ContentObserver(handler) {
-                @Override
-                public void onChange(boolean selfChange) {
-                    configDirty = true;
-
-                    configFetchFailures = 0;
-                    markDirty();
-                }
-            };
-            context.getContentResolver().registerContentObserver(uri, true, configObserver);
-            configObserverFailed = false;
-            Log.diag("CONF observer=on");
-        } catch (Throwable t) {
-            configObserverFailed = true;
-            Log.diag("CONF push=off fallback=poll");
-        }
-    }
     private void maybeLogStats() {
+        if (Log.debug() && HolePuncher.hasAppliedClip()) {
+            String root = HolePuncher.rootName();
+            if (!root.equals(lastClippedRoot)) {
+                lastClippedRoot = root;
+                Log.diag("POEM clip active root=" + root);
+            }
+        }
         long now = System.currentTimeMillis();
         if (now - lastStatLogAt < STAT_LOG_INTERVAL_MS) {
             return;
@@ -1202,65 +968,49 @@ final class SystemUiController {
         lastStatLogAt = now;
         if (runtime.frameCount() > 0) {
 
-            Log.diag("POEM stat frames=" + runtime.frameCount()
+            if (Log.debug()) Log.diag("POEM stat frames=" + runtime.frameCount()
                     + " skip=" + runtime.skippedFrames()
                     + " avgMs=" + (runtime.avgFrameCostUs() / 1000f));
             runtime.resetStats();
         }
-        Log.flushIfDebug();
+        Log.requestFlush();
     }
 
     private final class EngineHost implements PoemEngine.Host {
         @Override
-        public void startCrawl(PoemItem poem, String displayText, int speedPx) {
-            View container = activeHost();
-            if (container == null) {
-                engine.pause("view-unavailable");
-                return;
-            }
-            runtime.setStatusContainer(container);
-            View statusWin = statusRef.get();
-            View lockOcclude = lockOccludeRoot();
-            boolean locked = lockscreenState != null && lockscreenState;
-            Log.diag("POEM startOcclude lock=" + (lockOcclude == null
-                    ? "null" : lockOcclude.getClass().getName())
-                    + " host=" + container.getClass().getSimpleName());
-            if (locked && lockOcclude == null) {
-                runtime.setOccludeHost(null);
-            } else {
-                runtime.setOccludeHost(lockOcclude != null ? lockOcclude : statusWin);
-            }
-            boolean ok = false;
+        public boolean startCrawl(PoemItem poem, int speedPx) {
+            boolean resumed = playbackTrace != null && runtime.hasSuspendedCrawl();
             try {
-                ok = runtime.start(displayText, speedPx, config.bobEnabled, runtimeListener);
+                if (!runtime.start(poem.text, speedPx, config.bobEnabled, runtimeListener)) {
+                    return false;
+                }
             } catch (Throwable t) {
+                runtime.suspend();
                 Log.w("POEM start failed: " + t.getClass().getSimpleName());
+                return false;
             }
-            if (!ok) {
-                Log.w("POEM start aborted (overlay unavailable)");
-                engine.pause("overlay");
-                return;
+            try {
+                colorSampler.startTracking(runtime.boundHost());
+            } catch (RuntimeException e) {
+                Log.w("POEM tint unavailable: " + e.getClass().getSimpleName());
             }
-            View colorRoot = statusWin != null ? statusWin : container;
-            View root = ViewTree.findContentRoot(colorRoot);
-            colorSampler.sample(colorRoot, root);
-            colorSampler.startTracking(tintApplier);
-            runtime.setTextColor(colorSampler.color());
+            if (playbackTrace != null) {
+                playbackTrace.crawl(resumed, runtime.diagnosticProgressPercent());
+                syncLayerSizeSample();
+            }
+            return true;
+        }
 
-            if (Log.allow("poem-start", 120_000L)) {
-                Log.i("POEM start id=" + poem.id + " chars=" + poem.charCount
-                        + " root=" + HolePuncher.rootName() + " holes=" + HolePuncher.holeCount()
-                        + " text=" + displayText + " speed=" + speedPx
-                        + " h=" + container.getHeight());
-            } else if (Log.allow("poem-start-brief", 30_000L)) {
-                Log.i("POEM start id=" + poem.id + " chars=" + poem.charCount
-                        + " root=" + HolePuncher.rootName() + " holes=" + HolePuncher.holeCount()
-                        + " speed=" + speedPx + " h=" + container.getHeight());
-            }
+        @Override
+        public void suspendCrawl() {
+            if (playbackTrace != null) handler.removeCallbacks(layerSizeSample);
+            runtime.suspend();
+            colorSampler.stopTracking();
         }
 
         @Override
         public void stopCrawl() {
+            if (playbackTrace != null) handler.removeCallbacks(layerSizeSample);
             runtime.stop();
             colorSampler.stopTracking();
             handler.removeCallbacks(clockRunnable);
@@ -1272,17 +1022,14 @@ final class SystemUiController {
         }
 
         @Override
-        public void scheduleClock(int seconds) {
-            handler.removeCallbacks(clockRunnable);
+        public void requestPlaybackCheck() {
+            markDirty();
+        }
 
-            if (Log.allow("clock-hold", 120_000L)) {
-                Log.i("POEM clock hold " + seconds + "s");
-            }
-            if (seconds <= 0) {
-                handler.post(clockRunnable);
-            } else {
-                handler.postDelayed(clockRunnable, seconds * 1000L);
-            }
+        @Override
+        public void scheduleClock(long delayMs) {
+            handler.removeCallbacks(clockRunnable);
+            handler.postDelayed(clockRunnable, delayMs);
         }
 
         @Override
@@ -1291,24 +1038,18 @@ final class SystemUiController {
         }
 
         @Override
-        public void setFrameCallbackActive(boolean active) {
-            if (!active && Log.allow("paused", 120_000L)) {
-                Log.i("POEM paused restore=ok state="
-                        + engine.state().name().toLowerCase(java.util.Locale.ROOT));
-            }
+        public void onStateChanged(PoemEngine.State state) {
+            if (!windowsExhausted) playbackStatus.report(context, state);
         }
 
         @Override
-        public void onStateChanged(PoemEngine.State state) {
-            String s = state.name();
-            if (s.equals(lastLoggedState)) {
-                return;
-            }
-            lastLoggedState = s;
+        public void onPaused(String reason) {
+            if (playbackTrace != null) playbackTrace.pause(reason, runtime.diagnosticProgressPercent());
+        }
 
-            if (state == PoemEngine.State.PAUSED || Log.allow("state", 300_000L)) {
-                Log.diag("POEM state=" + s.toLowerCase(java.util.Locale.ROOT));
-            }
+        @Override
+        public void onClockPhase(boolean resumed, long remainingMs) {
+            if (playbackTrace != null) playbackTrace.clock(resumed, remainingMs);
         }
     }
 
@@ -1319,9 +1060,8 @@ final class SystemUiController {
 
     private final RuntimeListener runtimeListener = new RuntimeListener();
 
-    private final Runnable tintApplier = () -> runtime.setTextColor(colorSampler.color());
-
-    private final class RuntimeListener implements PoemRuntime.Listener {        @Override
+    private final class RuntimeListener implements PoemRuntime.Listener {
+        @Override
         public void onFrame(float left, float top, float right, float bottom) {
             frameL = left;
             frameT = top;
@@ -1336,14 +1076,16 @@ final class SystemUiController {
         }
 
         @Override
-        public void onOverlayAttached() {
-
-            colorSampler.startTracking(tintApplier);
+        public void onOverlayReady() {
+            markDirty();
         }
 
         @Override
         public void onOverlayDetached() {
             colorSampler.stopTracking();
+            // 层被摘掉就必须退出 CRAWL，否则重挂后引擎不会再发起帧回调。
+            engine.pause("view-detached");
+            markDirty();
         }
     }
 }

@@ -1,0 +1,19 @@
+name: Collect APK
+description: Name and checksum the same APK that is uploaded.
+inputs:
+  variant:
+    description: debug or release
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: apk
+      shell: bash
+      env:
+        VARIANT: ${{ inputs.variant }}
+      run: bash "$GITHUB_ACTION_PATH/collect.sh"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.apk.outputs.name }}
+        path: ${{ steps.apk.outputs.path }}
+        if-no-files-found: error

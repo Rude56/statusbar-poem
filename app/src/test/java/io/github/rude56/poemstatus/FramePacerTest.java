@@ -47,4 +47,30 @@ public class FramePacerTest {
                 PoemConfig.SPEED_DEFAULT >= PoemConfig.SPEED_MIN
                         && PoemConfig.SPEED_DEFAULT <= PoemConfig.SPEED_MAX);
     }
+
+    @Test
+    public void submissionTimeDoesNotPushAnOnTimeFramePastItsVsync() {
+        for (int displayHz : new int[]{60, 120}) {
+            long vsync = 1_000_000_000L / displayHz;
+            for (int speed : new int[]{120, 480}) {
+                long interval = FramePacer.intervalNsForSpeed(speed);
+                long frame = 0, target = 0;
+                for (int i = 0; i < 120; i++) {
+                    target += interval;
+                    long posted = frame + 1_800_000; // 1.8 ms already spent handling this frame.
+                    long due = posted + FramePacer.callbackDelayMs(target, posted) * 1_000_000;
+                    frame = (due / vsync + 1) * vsync;
+                    assertEquals((i + 1L) * (displayHz / FramePacer.fpsForSpeed(speed)) * vsync, frame);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void slowerFramesUseRemainingBudgetAndOverdueFramesDoNotWaitAgain() {
+        long deadline = 33_333_333L;
+        assertEquals(30, FramePacer.callbackDelayMs(deadline, 1_800_000));
+        assertEquals(20, FramePacer.callbackDelayMs(deadline, 11_800_000));
+        assertEquals(0, FramePacer.callbackDelayMs(deadline, deadline + 40_000_000));
+    }
 }

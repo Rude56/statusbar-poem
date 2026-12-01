@@ -133,10 +133,6 @@ fun HomeMiuix(
                         }
 
                         if (state.connected) {
-                            if (state.enabled && state.tone == HomeTone.NO_POEMS) {
-                                WarningCard(message = stringResource(R.string.overview_empty))
-                            }
-
                             ConfigSummaryCard(state)
                         }
 
@@ -187,31 +183,32 @@ private fun StatusCardMiuix(
 
     val isDark = isInDarkTheme()
     val container = when (state.tone) {
-        HomeTone.OK -> if (isDark) Color(0xFF1E3A2E) else Color(0xFFDFFAE4)
-        HomeTone.OFF -> colorScheme.surfaceContainer
-        HomeTone.NOT_CONNECTED, HomeTone.NO_POEMS ->
+        HomeTone.PLAYING -> if (isDark) Color(0xFF1E3A2E) else Color(0xFFDFFAE4)
+        HomeTone.OFF, HomeTone.CLOCK, HomeTone.WAITING -> colorScheme.surfaceContainer
+        HomeTone.NOT_CONNECTED, HomeTone.EMPTY_LIBRARY, HomeTone.NO_POEMS ->
             if (isDark) Color(0xFF3A1E1E) else Color(0xFFF8E2E2)
     }
     val content = when (state.tone) {
-        HomeTone.OK -> if (isDark) Color(0xFFB8F0C8) else Color(0xFF111111)
-        HomeTone.OFF -> colorScheme.onSurface
-        HomeTone.NOT_CONNECTED, HomeTone.NO_POEMS ->
+        HomeTone.PLAYING -> if (isDark) Color(0xFFB8F0C8) else Color(0xFF111111)
+        HomeTone.OFF, HomeTone.CLOCK, HomeTone.WAITING -> colorScheme.onSurface
+        HomeTone.NOT_CONNECTED, HomeTone.EMPTY_LIBRARY, HomeTone.NO_POEMS ->
             if (isDark) Color(0xFFF7C0C0) else Color(0xFF111111)
     }
 
     val iconColor = when (state.tone) {
-        HomeTone.OK -> Color(0xFF36D167)
-        HomeTone.OFF -> colorScheme.onSurfaceVariantSummary
-        HomeTone.NOT_CONNECTED, HomeTone.NO_POEMS -> if (isDark) {
+        HomeTone.PLAYING -> Color(0xFF36D167)
+        HomeTone.OFF, HomeTone.CLOCK, HomeTone.WAITING -> colorScheme.onSurfaceVariantSummary
+        HomeTone.NOT_CONNECTED, HomeTone.EMPTY_LIBRARY, HomeTone.NO_POEMS -> if (isDark) {
             Color(0xFFFF5C5C)
         } else {
             Color(0xFFF72727)
         }
     }
     val icon = when (state.tone) {
-        HomeTone.OK -> Icons.Rounded.CheckCircleOutline
+        HomeTone.PLAYING -> Icons.Rounded.CheckCircleOutline
         HomeTone.OFF -> Icons.Rounded.Cancel
-        HomeTone.NOT_CONNECTED, HomeTone.NO_POEMS -> Icons.Rounded.Cancel
+        HomeTone.CLOCK, HomeTone.WAITING -> Icons.Rounded.Info
+        HomeTone.NOT_CONNECTED, HomeTone.EMPTY_LIBRARY, HomeTone.NO_POEMS -> Icons.Rounded.Cancel
     }
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -250,44 +247,26 @@ private fun StatusCardMiuix(
             ) {
                 Column(
                     modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = if (state.tone.description == null) Arrangement.Center else Arrangement.SpaceBetween,
                 ) {
-                    Column {
-                        Text(
-                            text = statusTitle(state),
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = content,
-                        )
-                        Spacer(Modifier.height(1.dp))
-                    }
                     Text(
-                        text = statusSubtitle(state),
-                        fontSize = 15.sp,
-                        color = content.copy(alpha = 0.8f),
+                        text = stringResource(state.tone.title),
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = content,
                     )
+                    state.tone.description?.let { description ->
+                        Text(
+                            text = stringResource(description),
+                            fontSize = 15.sp,
+                            color = content.copy(alpha = 0.8f),
+                        )
+                    }
                 }
             }
 
         }
     }
-}
-
-@Composable
-private fun statusTitle(state: HomeUiState): String = when (state.tone) {
-    HomeTone.NOT_CONNECTED -> stringResource(R.string.status_not_connected)
-    HomeTone.OFF -> stringResource(R.string.status_off)
-    HomeTone.NO_POEMS -> stringResource(R.string.status_no_poems)
-    HomeTone.OK -> stringResource(R.string.status_ok)
-}
-
-@Composable
-private fun statusSubtitle(state: HomeUiState): String = when (state.tone) {
-    HomeTone.NOT_CONNECTED -> stringResource(R.string.status_not_connected_desc)
-    HomeTone.OFF -> stringResource(R.string.status_off_desc)
-    HomeTone.NO_POEMS -> stringResource(R.string.status_no_poems_desc)
-
-    HomeTone.OK -> stringResource(R.string.status_ok_desc, state.enabledPoems)
 }
 
 @Composable
@@ -408,6 +387,10 @@ private fun ConfigSummaryCard(state: HomeUiState) {
                 },
             )
 
+            SummaryText(
+                label = stringResource(R.string.settings_section_pause),
+                value = stringResource(state.pauseSummary),
+            )
             SummaryText(
                 label = stringResource(R.string.whitelist_title),
                 value = if (state.whitelistCount == 0) {

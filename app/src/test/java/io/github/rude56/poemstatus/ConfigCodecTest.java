@@ -19,8 +19,6 @@ public class ConfigCodecTest {
         c.enabled = true;
         c.speedPx = 233;
         c.clockSeconds = 42;
-        c.showAuthor = false;
-        c.showSource = true;
         c.bobEnabled = true;
         c.landscapePause = false;
         c.lockscreenPause = false;
@@ -37,8 +35,6 @@ public class ConfigCodecTest {
         assertEquals(c.enabled, d.enabled);
         assertEquals(c.speedPx, d.speedPx);
         assertEquals(c.clockSeconds, d.clockSeconds);
-        assertEquals(c.showAuthor, d.showAuthor);
-        assertEquals(c.showSource, d.showSource);
         assertEquals(c.bobEnabled, d.bobEnabled);
         assertEquals(c.landscapePause, d.landscapePause);
         assertEquals(c.lockscreenPause, d.lockscreenPause);
@@ -70,18 +66,18 @@ public class ConfigCodecTest {
     @Test
     public void poemLibraryJsonRoundTripWithChineseAndEscapes() {
         List<PoemItem> list = new ArrayList<>();
-        list.add(new PoemItem("", "床前明月光，疑是地上霜。", "李白", "静夜思", true));
-        list.add(new PoemItem("", "含\"引号\"与\\反斜杠以及\t制表符", "作者 A", "出处 B", false));
-        list.add(new PoemItem("", "空作者与空出处", "", "", true));
+        list.add(new PoemItem("", "床前明月光，疑是地上霜。", true));
+        list.add(new PoemItem("", "含\"引号\"与\\反斜杠以及\t制表符", false));
+        list.add(new PoemItem("", "短短的一句", true));
         String json = PoemItem.listToJson(list);
         List<PoemItem> back = PoemItem.listFromJson(json);
         assertEquals(3, back.size());
         assertEquals("床前明月光，疑是地上霜。", back.get(0).text);
         assertEquals("含\"引号\"与\\反斜杠以及\t制表符", back.get(1).text);
-        assertEquals("作者 A", back.get(1).author);
+        // 作者/出处已从数据模型删除，不可能再从 JSON 里读回，故只剩正文与启停两项断言。
         assertFalse(back.get(1).enabled);
-        assertEquals("", back.get(2).author);
-        assertEquals("", back.get(2).source);
+        assertEquals("短短的一句", back.get(2).text);
+        assertTrue(back.get(2).enabled);
     }
 
     @Test

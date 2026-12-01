@@ -10,7 +10,7 @@ public class FeatureGuardTest {
     @Test
     public void successPathReturnsTrue() {
         FeatureGuard g = new FeatureGuard();
-        assertTrue(g.guard("x", () -> {
+        assertTrue(g.guardFast("x", () -> {
         }));
         assertFalse(g.isDisabled("x"));
     }

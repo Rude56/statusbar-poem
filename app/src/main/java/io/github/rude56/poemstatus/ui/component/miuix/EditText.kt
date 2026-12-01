@@ -48,6 +48,7 @@ fun EditText(
     summaryColor: BasicComponentColors = EditTextDefaults.summaryColor(),
     rightActionColor: BasicComponentColors = EditTextDefaults.rightActionColors(),
     isError: Boolean = false,
+    singleLine: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val coroutineScope = rememberCoroutineScope()
@@ -107,6 +108,7 @@ fun EditText(
                         }
                     ),
                     keyboardOptions = keyboardOptions,
+                    singleLine = singleLine,
                     cursorBrush = SolidColor(colorScheme.primary),
                     interactionSource = interactionSource,
                     decorationBox =

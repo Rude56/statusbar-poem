@@ -44,34 +44,36 @@ public class PoemLibraryTest {
     @Test
     public void deletedBuiltinNeverComesBack() {
         List<PoemItem> list = new ArrayList<>();
-        list.add(new PoemItem("", "自定义诗句", "", "", true));
+        list.add(new PoemItem("", "自定义诗句", true));
         String json = PoemItem.listToJson(list);
         List<PoemItem> reloaded = PoemLibrary.load(true, json);
         assertEquals(1, reloaded.size());
         assertEquals("自定义诗句", reloaded.get(0).text);
-        assertFalse(PoemLibrary.isDuplicate(reloaded, "长风破浪会有时，直挂云帆济沧海。", "李白", "行路难", null));
+        assertFalse(PoemLibrary.isDuplicate(reloaded, "长风破浪会有时，直挂云帆济沧海。", null));
     }
 
     @Test
     public void duplicateDetection() {
         List<PoemItem> list = PoemLibrary.defaults();
-        assertTrue(PoemLibrary.isDuplicate(list, "长风破浪会有时，直挂云帆济沧海。", "李白", "行路难", null));
-        assertFalse(PoemLibrary.isDuplicate(list, "长风破浪会有时，直挂云帆济沧海。", "李白", "行路难", list.get(0).id));
-        assertNull(PoemLibrary.add(list, "长风破浪会有时，直挂云帆济沧海。", "李白", "行路难"));
-        assertNotNull(PoemLibrary.add(list, "全新的一句诗", "某人", "某书"));
+        assertTrue(PoemLibrary.isDuplicate(list, "长风破浪会有时，直挂云帆济沧海。", null));
+        assertFalse(PoemLibrary.isDuplicate(list, "长风破浪会有时，直挂云帆济沧海。", list.get(0).id));
+        assertNull(PoemLibrary.add(list, "长风破浪会有时，直挂云帆济沧海。"));
+        assertNotNull(PoemLibrary.add(list, "全新的一句诗"));
         assertEquals(7, list.size());
     }
 
     @Test
-    public void editChangesIdAndKeepsEnabled() {
+    public void editKeepsIdAndEnabled() {
         List<PoemItem> list = PoemLibrary.defaults();
         PoemItem first = list.get(0).withEnabled(false);
         list.set(0, first);
-        boolean ok = PoemLibrary.edit(list, first.id, "改过的诗句", "作者", "出处");
+        boolean ok = PoemLibrary.edit(list, first.id, "改过的诗句");
         assertTrue(ok);
         assertEquals("改过的诗句", list.get(0).text);
         assertFalse(list.get(0).enabled);
-        assertFalse(list.get(0).id.equals(first.id));
+        assertEquals(first.id, list.get(0).id);
+        assertNotNull(PoemLibrary.add(list, first.text));
+        assertFalse(first.id.equals(list.get(list.size() - 1).id));
     }
 
     @Test
@@ -89,20 +91,18 @@ public class PoemLibraryTest {
     }
 
     @Test
-    public void charCountIgnoresAuthorAndSource() {
-        PoemItem p = new PoemItem("", "床前明月光", "李白", "静夜思", true);
+    public void charCountCountsOnlyThePoemText() {
+        // 作者/出处字段与「正文＋作者＋出处」拼接展示已从数据模型移除，
+        // 因此这里只保留「字数是正文的码点数」这一条原意。
+        PoemItem p = new PoemItem("", "床前明月光", true);
         assertEquals(5, p.charCount);
-        assertEquals("床前明月光", p.displayText(false, false));
-        assertEquals("床前明月光 —— 李白", p.displayText(true, false));
-        assertEquals("床前明月光《静夜思》", p.displayText(false, true));
-        assertEquals("床前明月光 —— 李白《静夜思》", p.displayText(true, true));
     }
 
     @Test
     public void stableIdIsDeterministicAndContentBased() {
-        String a = PoemItem.stableId("abc", "作者", "出处");
-        String b = PoemItem.stableId("abc", "作者", "出处");
-        String c = PoemItem.stableId("abc2", "作者", "出处");
+        String a = PoemItem.stableId("abc");
+        String b = PoemItem.stableId("abc");
+        String c = PoemItem.stableId("abc2");
         assertEquals(a, b);
         assertFalse(a.equals(c));
         assertEquals(20, a.length());
@@ -116,7 +116,7 @@ public class PoemLibraryTest {
     }
 
     private static PoemItem p(String text) {
-        return new PoemItem("", text, "", "", true);
+        return new PoemItem("", text, true);
     }
 
     private static List<String> texts(List<PoemItem> list) {

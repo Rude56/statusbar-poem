@@ -4,85 +4,75 @@ import android.view.View;
 import android.widget.TextView;
 
 final class ColorSampler {
-    /** 只有 Hook 完全拿不到 tint 时才降级到这个兜底轮询间隔。 */
+    /** 只有系统没推送图标色或明暗外观时，才低频读取当前宿主。 */
     private static final long SAMPLE_INTERVAL_MS = 2000L;
-    /** 系统图标色切换是带动画的，回调必须合流，否则等于每帧取一次色。 */
-    private static final long COALESCE_MS = 250L;
     private static final long DIAG_LOG_MS = 300_000L;
-    private final android.os.Handler handler =
-            new android.os.Handler(android.os.Looper.getMainLooper());
-    private int cachedColor = ColorResolver.DEFAULT_LIGHT_TEXT;
-    private String lastDiagnostic = "";
-    private ColorResolver.Source lastLoggedSource = null;
-    private long lastLogAt;
+    private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final TintState system;
     private View containerRef;
-    private Runnable onChange;
     private java.lang.ref.WeakReference<View> clockRef;
     private java.lang.ref.WeakReference<TextView> textRef;
-    private boolean polling;
-    private boolean pendingSample;
+    private ColorResolver.Result fallback = new ColorResolver.Result(
+            ColorResolver.DEFAULT_LIGHT_TEXT, ColorResolver.Source.DEFAULT, false);
+    private ColorResolver.Source lastLoggedSource;
+    private boolean lastLoggedLight;
+    private long lastLogAt;
 
-    int color() {
-        return cachedColor;
+    ColorSampler(TintState system) { this.system = system; }
+
+    int colorForDraw() { return system.colorForDraw(fallback.color); }
+
+    void startTracking(View host) {
+        stopTracking();
+        system.beginDrawing();
+        if (system.hasSignal() || host == null || !host.isAttachedToWindow()) return;
+        containerRef = host;
+        sampleFallback();
     }
-    boolean sample(View statusContainer, View contentRoot) {
-        containerRef = statusContainer;
-        int tint = TintState.tint();
-        int clockColor = readClockColor(contentRoot);
-        int moduleColor = readAnyModuleTextColor(contentRoot);
-        ColorResolver.Result r = ColorResolver.resolve(
-                tint, clockColor, readLightStatusBars(statusContainer), moduleColor);
-        boolean changed = r.color != cachedColor;
-        cachedColor = r.color;
+
+    private void sampleFallback() {
+        // 锁屏时兜底颜色是唯一的真实信号；桌面上 hasSignal() 为 true 时不需采样。
+        if ((system.hasSignal() && !system.isLockedMode())
+                || containerRef == null || !containerRef.isAttachedToWindow()) {
+            stopTracking();
+            return;
+        }
+        View host = containerRef;
+        fallback = ColorResolver.resolveFallback(
+                () -> system.isLockedMode() ? ColorResolver.ABSENT : readClockColor(host),
+                () -> readLightStatusBars(host),
+                () -> readAnyModuleTextColor(host));
+        handler.postDelayed(fallbackSample, SAMPLE_INTERVAL_MS);
+    }
+
+    private final Runnable fallbackSample = this::sampleFallback;
+
+    void stopTracking() {
+        if (containerRef != null) handler.removeCallbacks(fallbackSample);
+        containerRef = null;
+        clockRef = null;
+        textRef = null;
+    }
+
+    void resetDiagnostics() { lastLoggedSource = null; }
+
+    // Called by the existing recording sampler, never by the draw or icon-animation callbacks.
+    void logDrawnColor() {
+        if (!Log.debug()) return;
+        ColorResolver.Source source = system.drawnSource();
+        int color = system.drawnColor();
+        if (color == ColorResolver.ABSENT) return;
+        if (source == null) source = fallback.source;
+        boolean light = ColorResolver.isLightBackgroundFor(color);
         long now = android.os.SystemClock.elapsedRealtime();
-        if (r.source != lastLoggedSource || now - lastLogAt > DIAG_LOG_MS) {
-            lastLoggedSource = r.source;
-            lastLogAt = now;
-            if (!r.diagnostic().equals(lastDiagnostic)) {
-                lastDiagnostic = r.diagnostic();
-                Log.diag(lastDiagnostic);
-            }
-        } else {
-            lastDiagnostic = r.diagnostic();
-        }
-        return changed;
+        if (source == lastLoggedSource && light == lastLoggedLight && now - lastLogAt < DIAG_LOG_MS) return;
+        lastLoggedSource = source;
+        lastLoggedLight = light;
+        lastLogAt = now;
+        Log.diag(new ColorResolver.Result(color, source, light).diagnostic());
     }
-
-    void onSystemTintChanged() {
-        if (pendingSample) {
-            return;
-        }
-        View container = containerRef;
-        if (container == null || !container.isAttachedToWindow()) {
-            return;
-        }
-        pendingSample = true;
-        handler.postDelayed(sampleRunnable, COALESCE_MS);
-    }
-
-    private final Runnable sampleRunnable = new Runnable() {
-        @Override
-        public void run() {
-            pendingSample = false;
-            View container = containerRef;
-            if (container == null || !container.isAttachedToWindow()) {
-                return;
-            }
-            View root = ViewTree.findContentRoot(container);
-            if (root == null) {
-                return;
-            }
-            if (sample(container, root) && onChange != null) {
-                onChange.run();
-            }
-        }
-    };
 
     private static Boolean readLightStatusBars(View statusContainer) {
-        Boolean hooked = TintState.lightStatusBars();
-        if (hooked != null) {
-            return hooked;
-        }
         try {
             if (statusContainer == null) {
                 return null;
@@ -93,7 +83,6 @@ final class ColorSampler {
             }
             int appearance = wic.getSystemBarsAppearance();
             if (appearance == 0) {
-
                 return null;
             }
             return (appearance & TintState.APPEARANCE_LIGHT_STATUS_BARS) != 0;
@@ -102,14 +91,14 @@ final class ColorSampler {
         }
     }
 
-    private int readClockColor(View contentRoot) {
+    private int readClockColor(View host) {
         try {
             View clock = clockRef == null ? null : clockRef.get();
-            if (clock == null) {
-                clock = ViewTree.findClock(contentRoot);
-                if (clock != null) {
-                    clockRef = new java.lang.ref.WeakReference<>(clock);
-                }
+            // 缓存命中也得复检挂载状态，否则会一直读已销毁的 Clock。
+            if (clock == null || !clock.isAttachedToWindow()) {
+                clock = ViewTree.findClock(ViewTree.findContentRoot(host));
+                clockRef = clock == null
+                        ? null : new java.lang.ref.WeakReference<>(clock);
             }
             if (clock instanceof TextView) {
                 return ((TextView) clock).getCurrentTextColor();
@@ -120,11 +109,11 @@ final class ColorSampler {
         return ColorResolver.ABSENT;
     }
 
-    private int readAnyModuleTextColor(View contentRoot) {
+    private int readAnyModuleTextColor(View host) {
         try {
             TextView hit = textRef == null ? null : textRef.get();
             if (hit == null || !hit.isAttachedToWindow()) {
-                hit = ViewTree.findFirstText(contentRoot);
+                hit = ViewTree.findFirstText(ViewTree.findContentRoot(host));
                 if (hit != null) {
                     textRef = new java.lang.ref.WeakReference<>(hit);
                 }
@@ -136,52 +125,5 @@ final class ColorSampler {
 
         }
         return ColorResolver.ABSENT;
-    }
-
-    void startTracking(Runnable changed) {
-        onChange = changed;
-        TintState.setListener(this::onSystemTintChanged);
-        if (TintState.lightStatusBars() == null && TintState.tint() == 0) {
-            startFallbackPolling();
-        }
-    }
-
-    void stopTracking() {
-        TintState.setListener(null);
-        onChange = null;
-        pendingSample = false;
-        stopFallbackPolling();
-    }
-    private void startFallbackPolling() {
-        if (polling) {
-            return;
-        }
-        polling = true;
-        handler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (!polling) {
-                    return;
-                }
-                View container = containerRef;
-                if (container == null) {
-                    polling = false;
-                    return;
-                }
-                if (TintState.lightStatusBars() != null || TintState.tint() != 0) {
-                    polling = false;
-                    return;
-                }
-                if (sample(container, ViewTree.findContentRoot(container)) && onChange != null) {
-                    onChange.run();
-                }
-                handler.postDelayed(this, SAMPLE_INTERVAL_MS);
-            }
-        }, SAMPLE_INTERVAL_MS);
-    }
-
-    private void stopFallbackPolling() {
-        polling = false;
-        handler.removeCallbacksAndMessages(null);
     }
 }

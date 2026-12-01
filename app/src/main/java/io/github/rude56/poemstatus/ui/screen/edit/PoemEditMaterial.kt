@@ -1,5 +1,7 @@
 package io.github.rude56.poemstatus.ui.screen.edit
 
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,8 +32,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.rude56.poemstatus.R
 import io.github.rude56.poemstatus.ui.component.material.ExpressiveScaffold
-import io.github.rude56.poemstatus.ui.component.material.SegmentedColumn
-import io.github.rude56.poemstatus.ui.component.material.SegmentedTextField
 import io.github.rude56.poemstatus.ui.component.material.TopBarBackButton
 import io.github.rude56.poemstatus.ui.component.material.expressiveTopAppBarColors
 
@@ -81,7 +81,8 @@ fun PoemEditMaterial(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 },
-                minLines = 3,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 isError = state.error != null,
             )
 
@@ -93,34 +94,6 @@ fun PoemEditMaterial(
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-
-            SegmentedColumn(
-                content = listOf(
-                    {
-                        SegmentedTextField(
-                            label = stringResource(R.string.poem_author),
-                            value = state.author,
-                            onValueChange = actions.onAuthorChange,
-                            singleLine = true,
-                        )
-                    },
-                    {
-                        SegmentedTextField(
-                            label = stringResource(R.string.poem_source),
-                            value = state.source,
-                            onValueChange = actions.onSourceChange,
-                            singleLine = true,
-                        )
-                    },
-                ),
-            )
-
-            Text(
-                text = stringResource(R.string.poem_author_source_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
 

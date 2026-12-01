@@ -89,7 +89,7 @@ fun StatusMaterial(
                 content = listOf(
                     {
                         CheckItem(
-                            label = stringResource(R.string.status_framework),
+                            label = stringResource(R.string.status_systemui_connection),
                             value = if (state.connected) {
                                 stringResource(R.string.status_connected)
                             } else {
@@ -99,10 +99,9 @@ fun StatusMaterial(
                         )
                     },
                     {
-                        CheckItem(
+                        InfoItem(
                             label = stringResource(R.string.status_scope),
                             value = stringResource(R.string.status_scope_value),
-                            ok = state.connected,
                         )
                     },
                     {
@@ -114,17 +113,6 @@ fun StatusMaterial(
                                 stringResource(R.string.status_disabled)
                             },
                             ok = state.moduleEnabled,
-                        )
-                    },
-                    {
-
-                        CheckItem(
-                            label = stringResource(R.string.status_last_read),
-                            value = when {
-                                state.secondsAgo < 0 -> stringResource(R.string.status_never)
-                                else -> stringResource(R.string.status_seconds_ago, state.secondsAgo)
-                            },
-                            ok = state.connected,
                         )
                     },
                 ),
@@ -143,8 +131,8 @@ fun StatusMaterial(
                     { InfoItem(stringResource(R.string.status_system), state.systemVersion) },
                     {
                         InfoItem(
-                            stringResource(R.string.status_android),
-                            state.androidVersion,
+                            stringResource(R.string.status_security_patch),
+                            state.securityPatch,
                         )
                     },
                     {

@@ -18,3 +18,5 @@ keystore/*.b64
 
 .DS_Store
 Thumbs.db
+
+debug.log
