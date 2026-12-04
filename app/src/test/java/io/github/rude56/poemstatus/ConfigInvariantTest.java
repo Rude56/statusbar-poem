@@ -26,6 +26,7 @@ public class ConfigInvariantTest {
         src.poemsSeeded = true;
         src.whitelistSeeded = true;
         src.holesJson = "1:2:wormhole:0";
+        src.iconOcclusion = IconOcclusion.withChoice("", "battery", true);
         src.configRevision = 987654321L;
 
         PoemConfig copy = src.copy();
@@ -70,6 +71,7 @@ public class ConfigInvariantTest {
         c.poemsSeeded = true;
         c.whitelistSeeded = true;
         c.holesJson = "100:200:tunnel:1,300:400:wormhole:0";
+        c.iconOcclusion = IconOcclusion.withChoice("", "status:wifi", false);
         c.configRevision = 42;
         PoemConfig back = ConfigCodec.decode(ConfigCodec.encode(c));
 
@@ -85,6 +87,7 @@ public class ConfigInvariantTest {
         assertEquals(c.poemsSeeded, back.poemsSeeded);
         assertEquals(c.whitelistSeeded, back.whitelistSeeded);
         assertEquals("洞配置必须逐字一致", c.holesJson, back.holesJson);
+        assertEquals(c.iconOcclusion, back.iconOcclusion);
         assertEquals(c.configRevision, back.configRevision);
 
         assertEquals(ConfigCodec.encode(back), ConfigCodec.encode(ConfigCodec.decode(ConfigCodec.encode(back))));

@@ -32,6 +32,7 @@ fun SettingsScreen(bottomInnerPadding: Dp = 0.dp) {
     val actions = SettingsScreenActions(
         onOpenAppearance = dropUnlessResumed { navigator.push(Route.Appearance) },
         onOpenHoles = dropUnlessResumed { navigator.push(Route.Holes) },
+        onOpenIconOcclusion = dropUnlessResumed { navigator.push(Route.IconOcclusion) },
         onOpenWhitelist = dropUnlessResumed { navigator.push(Route.Whitelist) },
         onSetSpeed = viewModel::setSpeed,
         onSetClock = viewModel::setClock,

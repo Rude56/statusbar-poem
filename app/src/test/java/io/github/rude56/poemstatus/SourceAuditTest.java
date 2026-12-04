@@ -221,6 +221,18 @@ public class SourceAuditTest {
     }
 
     @Test
+    public void miuixPlayingCardUsesActiveThemeColors() throws IOException {
+        String home = source("ui/screen/home/HomeMiuix.kt");
+        String card = bodyOf(home, "private fun StatusCardMiuix(");
+        assertTrue(home.contains("MiuixTheme.isDynamicColor"));
+        assertTrue(card.contains("val monet = isDynamicColor"));
+        assertTrue(card.contains("HomeTone.PLAYING -> if (monet) colorScheme.primaryContainer"));
+        assertTrue(card.contains("HomeTone.PLAYING -> if (monet) colorScheme.onPrimaryContainer"));
+        assertTrue(card.contains("HomeTone.PLAYING -> if (monet) colorScheme.primary else"));
+        assertFalse(card.contains("LocalColorMode.current >="));
+    }
+
+    @Test
     public void overviewIsJustTheMasterSwitch() throws IOException {
 
         String screen = source("ui/screen/home/HomeScreen.kt");
@@ -266,8 +278,11 @@ public class SourceAuditTest {
     public void connectionAndPlaybackUseTheLiveSystemUiReport() throws IOException {
         String provider = source("ConfigProvider.java");
         String receiver = bodyOf(provider, "private void acceptPlaybackStatus(");
-        assertTrue(receiver.contains("FeatureAudit.SCOPE_PACKAGE.equals(getCallingPackage())"));
-        assertTrue(receiver.contains("FeatureAudit.PROVIDER_TOKEN"));
+        String auth = bodyOf(provider, "private boolean reportAllowed(");
+        assertTrue(auth.contains("FeatureAudit.SCOPE_PACKAGE.equals(getCallingPackage())"));
+        assertTrue(auth.contains("FeatureAudit.PROVIDER_TOKEN"));
+        assertTrue(receiver.contains("!reportAllowed(extras)"));
+        assertTrue(bodyOf(provider, "private void acceptIcons(").contains("!reportAllowed(extras)"));
         assertTrue(receiver.contains("PLAYBACK.update(session,"));
         assertFalse(bodyOf(provider, "public ParcelFileDescriptor openFile(").contains("PLAYBACK"));
 

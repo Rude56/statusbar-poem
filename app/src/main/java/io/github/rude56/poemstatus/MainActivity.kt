@@ -63,6 +63,7 @@ import io.github.rude56.poemstatus.ui.screen.appearance.AppearanceScreen
 import io.github.rude56.poemstatus.ui.screen.edit.HoleEditScreen
 import io.github.rude56.poemstatus.ui.screen.edit.PoemEditScreen
 import io.github.rude56.poemstatus.ui.screen.holes.CutoutScreen
+import io.github.rude56.poemstatus.ui.screen.settings.IconOcclusionScreen
 import io.github.rude56.poemstatus.ui.screen.home.HomeScreen
 import io.github.rude56.poemstatus.ui.screen.library.LibraryScreen
 import io.github.rude56.poemstatus.ui.screen.settings.SettingsScreen
@@ -152,6 +153,7 @@ class MainActivity : ComponentActivity() {
                                 entry<Route.Status>(swipeDismiss = swipeDismiss) { StatusScreen() }
                                 entry<Route.Appearance>(swipeDismiss = swipeDismiss) { AppearanceScreen() }
                                 entry<Route.Holes>(swipeDismiss = swipeDismiss) { CutoutScreen() }
+                                entry<Route.IconOcclusion>(swipeDismiss = swipeDismiss) { IconOcclusionScreen() }
                                 entry<Route.HoleEdit>(swipeDismiss = swipeDismiss) { key ->
                                     HoleEditScreen(slot = (key as Route.HoleEdit).slot)
                                 }

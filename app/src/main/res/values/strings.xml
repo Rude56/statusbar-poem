@@ -233,4 +233,24 @@
     <string name="color_blue_grey">蓝灰</string>
     <string name="color_sakura">樱粉</string>
 
+    <string name="icon_occlusion_title">图标遮挡</string>
+    <string name="icon_occlusion_waiting">正在读取系统界面状态栏；锁屏、解锁后都会自动识别。</string>
+    <string name="icon_occlusion_empty">当前状态栏未扫描到可识别的图标。</string>
+    <string name="icon_occlusion_clock">时间</string>
+    <string name="icon_occlusion_battery">电量</string>
+    <string name="icon_occlusion_island">灵动岛</string>
+    <string name="icon_occlusion_lyric">状态栏歌词</string>
+    <string name="icon_occlusion_notification_group">通知</string>
+    <string name="icon_occlusion_wifi">Wi-Fi</string>
+    <string name="icon_occlusion_mobile">移动信号</string>
+    <string name="icon_occlusion_alarm">闹钟</string>
+    <string name="icon_occlusion_bluetooth">蓝牙</string>
+    <string name="icon_occlusion_airplane">飞行模式</string>
+    <string name="icon_occlusion_volume">铃声模式</string>
+    <string name="icon_occlusion_zen">勿扰模式</string>
+    <string name="icon_occlusion_network_speed">网速</string>
+    <string name="icon_occlusion_compose">共享绘制区域</string>
+    <string name="icon_occlusion_status_group">未区分的状态图标</string>
+    <string name="icon_occlusion_notifications">未区分的通知图标</string>
+    <string name="icon_occlusion_unsupported">无法单独遮挡</string>
 </resources>

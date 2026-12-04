@@ -40,6 +40,7 @@ record ConfigSnapshot(PoemConfig config, List<PoemItem> enabledPoems, byte[] dig
             throw new JSONException("Invalid poem library field");
         }
         o.getString(ConfigKeys.HOLES_JSON);
+        if (o.has(ConfigKeys.ICON_OCCLUSION)) o.getString(ConfigKeys.ICON_OCCLUSION);
         o.getLong(ConfigKeys.CONFIG_REVISION);
         o.getBoolean(ConfigKeys.DEBUG_LOG);
         PoemConfig config = ConfigCodec.decodeObject(o);

@@ -8,6 +8,7 @@ sealed interface Route : NavKey {
     data object Appearance : Route
 
     data object Holes : Route
+    data object IconOcclusion : Route
 
     data object HoleNew : Route
 
@@ -24,6 +25,7 @@ sealed interface Route : NavKey {
         Status -> "status"
         Appearance -> "appearance"
         Holes -> "holes"
+        IconOcclusion -> "iconocclusion"
         HoleNew -> "holenew"
         Whitelist -> "whitelist"
         About -> "about"
@@ -38,6 +40,7 @@ sealed interface Route : NavKey {
             s == "status" -> Status
             s == "appearance" -> Appearance
             s == "holes" -> Holes
+            s == "iconocclusion" -> IconOcclusion
             s == "holenew" -> HoleNew
             s == "whitelist" -> Whitelist
             s == "about" -> About

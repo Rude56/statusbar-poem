@@ -1,0 +1,136 @@
+package io.github.rude56.poemstatus.ui.screen.settings
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.rude56.poemstatus.AppState
+import io.github.rude56.poemstatus.ConfigProvider
+import io.github.rude56.poemstatus.ConfigStore
+import io.github.rude56.poemstatus.IconOcclusion
+import io.github.rude56.poemstatus.R
+import io.github.rude56.poemstatus.ui.LocalUiMode
+import io.github.rude56.poemstatus.ui.UiMode
+import io.github.rude56.poemstatus.ui.component.material.SwitchItem
+import io.github.rude56.poemstatus.ui.component.material.TopBarBackButton
+import io.github.rude56.poemstatus.ui.component.miuix.BackButton
+import io.github.rude56.poemstatus.ui.navigation3.LocalNavigator
+import top.yukonga.miuix.kmp.basic.Scaffold as MiuixScaffold
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar
+import top.yukonga.miuix.kmp.basic.Text as MiuixText
+import top.yukonga.miuix.kmp.preference.SwitchPreference
+
+@Composable
+fun IconOcclusionScreen() {
+    val context = LocalContext.current
+    val navigator = LocalNavigator.current
+    val liveIcons by ConfigProvider.scannedIcons().collectAsStateWithLifecycle()
+    val choices = AppState.config.value.iconOcclusion
+    var savedCatalog by remember { mutableStateOf(ConfigStore.readIconCatalog(context)) }
+
+    // 扫描到的新类型立即并入持久目录：图标以后消失，选项也不会跟着消失。
+    LaunchedEffect(liveIcons) {
+        val stored = ConfigStore.readIconCatalog(context)
+        val merged = IconOcclusion.mergeCatalog(stored, liveIcons.orEmpty())
+        if (merged != stored) {
+            ConfigStore.saveIconCatalog(context, merged)
+            savedCatalog = merged
+        }
+    }
+
+    val keys = IconOcclusion.displayCatalog(savedCatalog, liveIcons.orEmpty())
+    val title = stringResource(R.string.icon_occlusion_title)
+    val miuix = LocalUiMode.current == UiMode.Miuix
+    val onBack: () -> Unit = { navigator.pop() }
+    val body: @Composable (androidx.compose.foundation.layout.PaddingValues) -> Unit = { padding ->
+        LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = padding) {
+            items(keys, key = { it }) { key ->
+                val label = iconName(key)
+                if (IconOcclusion.controllable(key)) {
+                    val checked = IconOcclusion.selected(choices, key)
+                    val change: (Boolean) -> Unit = { enabled ->
+                        val next = AppState.config.value.copy()
+                        next.iconOcclusion = IconOcclusion.withChoice(next.iconOcclusion, key, enabled)
+                        AppState.persist(context, next)
+                    }
+                    if (miuix) SwitchPreference(title = label, checked = checked, onCheckedChange = change)
+                    else SwitchItem(title = label, checked = checked, onCheckedChange = change)
+                } else {
+                    val note = stringResource(R.string.icon_occlusion_unsupported)
+                    if (miuix) Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        MiuixText(label)
+                        MiuixText(note)
+                    } else ListItem(content = { Text(label) }, supportingContent = { Text(note) })
+                }
+            }
+            if (liveIcons == null) {
+                item {
+                    if (miuix) MiuixText(stringResource(R.string.icon_occlusion_waiting), Modifier.padding(16.dp))
+                    else Text(stringResource(R.string.icon_occlusion_waiting), Modifier.padding(16.dp))
+                }
+            } else if (liveIcons.isNullOrEmpty()) {
+                item {
+                    if (miuix) MiuixText(stringResource(R.string.icon_occlusion_empty), Modifier.padding(16.dp))
+                    else Text(stringResource(R.string.icon_occlusion_empty), Modifier.padding(16.dp))
+                }
+            }
+        }
+    }
+    if (miuix) {
+        MiuixScaffold(
+            topBar = { SmallTopAppBar(title = title, navigationIcon = { BackButton(onClick = onBack) }) },
+            contentWindowInsets = WindowInsets.safeDrawing,
+            popupHost = {},
+            content = body,
+        )
+    } else {
+        Scaffold(
+            topBar = { TopAppBar(title = { Text(title) }, navigationIcon = { TopBarBackButton(onClick = onBack) }) },
+            contentWindowInsets = WindowInsets.safeDrawing,
+            content = body,
+        )
+    }
+}
+
+@Composable
+private fun iconName(key: String): String {
+    // 已知类型用显示名，厂商自定义类型保留原名。
+    val id = when (key.removePrefix("unsupported:").removePrefix("status:")) {
+        "clock" -> R.string.icon_occlusion_clock
+        "battery" -> R.string.icon_occlusion_battery
+        "island" -> R.string.icon_occlusion_island
+        "lyric" -> R.string.icon_occlusion_lyric
+        "wifi" -> R.string.icon_occlusion_wifi
+        "mobile" -> R.string.icon_occlusion_mobile
+        "alarm_clock" -> R.string.icon_occlusion_alarm
+        "bluetooth" -> R.string.icon_occlusion_bluetooth
+        "airplane" -> R.string.icon_occlusion_airplane
+        "volume" -> R.string.icon_occlusion_volume
+        "zen" -> R.string.icon_occlusion_zen
+        "network_speed" -> R.string.icon_occlusion_network_speed
+        "compose" -> R.string.icon_occlusion_compose
+        "status" -> R.string.icon_occlusion_status_group
+        "notification" -> R.string.icon_occlusion_notification_group
+        "notifications" -> R.string.icon_occlusion_notifications
+        else -> return key.substringAfterLast(':')
+    }
+    return stringResource(id)
+}

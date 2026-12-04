@@ -293,8 +293,13 @@ public class PowerRegressionTest {
 
         assertTrue("必须有 pushHolesToOverlay", rt.contains("pushHolesToOverlay"));
 
+        // setHoleConfig 只收集用户洞，统一由 rebuildHoles 推给渲染层。
         String cfg = bodyOf(rt, "void setHoleConfig(List<HoleRects.Hole> holes)");
-        assertTrue("配置变化时必须推给诗句层", cfg.contains("pushHolesToOverlay()"));
+        assertTrue("setHoleConfig 必须触发统一重建", cfg.contains("rebuildHoles()"));
+
+        String rebuild = bodyOf(rt, "private void rebuildHoles()");
+        assertTrue("重建时必须推给诗句层", rebuild.contains("pushHolesToOverlay()"));
+        assertTrue("重建时必须交给挖洞层", rebuild.contains("HolePuncher.setHoles(configHoles)"));
 
         String attach = bodyOf(rt, "private boolean ensureOverlayAttached()");
         assertTrue("Overlay 创建/重挂载时必须补推一次洞列表",
@@ -309,8 +314,9 @@ public class PowerRegressionTest {
 
         String cfg = bodyOf(rt, "void setHoleConfig(List<HoleRects.Hole> holes)");
         assertTrue("setHoleConfig 必须过滤停用的洞", cfg.contains("h.enabled"));
-        assertTrue("setHoleConfig 必须把过滤后的列表交给 HolePuncher",
-                cfg.contains("HolePuncher.setHoles(configHoles)"));
+        String rebuild = bodyOf(rt, "private void rebuildHoles()");
+        assertTrue("重建必须把过滤后的列表交给 HolePuncher",
+                rebuild.contains("HolePuncher.setHoles(configHoles)"));
 
         String setHoles = bodyOf(rt, "void setHoles(List<HoleRects.Hole> list)");
         assertTrue("overlay 的 setHoles 必须过滤停用的洞", setHoles.contains("h.enabled"));

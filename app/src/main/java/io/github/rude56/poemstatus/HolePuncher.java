@@ -197,6 +197,10 @@ final class HolePuncher {
         return view != null && view == root;
     }
 
+    static int segmentCapacity() {
+        return segLeft.length;
+    }
+
     static boolean hasAppliedClip() {
         return appliedClip;
     }

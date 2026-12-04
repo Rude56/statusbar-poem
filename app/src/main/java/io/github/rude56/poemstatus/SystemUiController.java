@@ -44,8 +44,24 @@ final class SystemUiController {
     private final ColorSampler colorSampler = new ColorSampler(tint);
     private final PoemRuntime runtime = new PoemRuntime(colorSampler::colorForDraw);
     private final FeatureGuard guard = new FeatureGuard();
+    private final FeatureGuard selectiveGuard = new FeatureGuard();
+    private final StatusIconScanner iconScanner = new StatusIconScanner();
+    private List<String> lastIconInventory;
+    private org.json.JSONObject iconChoices = IconOcclusion.read("");
+    private StatusIconScanner.Scan iconScan;
+    private long nextIconScanAt;
+    private boolean lastIconScanLocked;
+    private WeakReference<View> iconLayoutWatch = new WeakReference<>(null);
+    private final View.OnLayoutChangeListener iconLayoutListener =
+            (v, l, t, r, b, ol, ot, or, ob) -> {
+                // 网速文字、通知图标增删、解锁动画都会改布局；布局一变立刻重扫目标。
+                nextIconScanAt = 0;
+                markDirty();
+            };
     private WeakReference<View> statusRef = new WeakReference<>(null);
     private WeakReference<View> lockRef = new WeakReference<>(null);
+    /** Set only after the ROM's native AxDynamicBar manager has actually started. */
+    private volatile boolean axDynamicBarStarted;
     private Context context;
     private ForegroundTracker foreground;
     private PoemConfig config = new PoemConfig();
@@ -181,6 +197,7 @@ final class SystemUiController {
                         + " tintHook=" + tintHookReady + " appearanceHook=" + appearanceHookReady);
 
         guard.setReporter(Log::w);
+        selectiveGuard.setReporter(Log::w);
         engine = new PoemEngine(new EngineHost(), SystemClock::uptimeMillis);
     }
 
@@ -234,6 +251,8 @@ final class SystemUiController {
                 Object result = chain.proceed();
                 try {
                     dynamicBarRef = new WeakReference<>(chain.getThisObject());
+                    axDynamicBarStarted = true;
+                    handler.post(this::markDirty);
                     Log.diag("PILL-STATE hook=on");
                 } catch (Throwable ignored) {
                 }
@@ -247,6 +266,8 @@ final class SystemUiController {
     private void onWindowUnbound() {
         statusRef.clear();
         windowMatch = null;
+        SelectiveClip.clear();
+        clearIconScan();
         if (!screen.locked() || config.lockscreenPause) engine.pause("view-unavailable");
         markDirty();
     }
@@ -255,6 +276,8 @@ final class SystemUiController {
         windowsExhausted = true;
         windowMatch = null;
         statusRef.clear();
+        SelectiveClip.clear();
+        clearIconScan();
         handler.removeCallbacks(tickRunnable);
         handler.removeCallbacks(heartbeatRunnable);
         handler.removeCallbacks(layerSizeSample);
@@ -331,6 +354,10 @@ final class SystemUiController {
     private void hookStatusBarTint(ClassLoader cl) {
         hookAppearanceRegions(cl);
         hookContentRootDraw(cl);
+        hookBatteryBinder(cl);
+        ComposeBatteryClip composeBattery = ComposeBatteryClip.install(module, cl);
+        iconScanner.setComposeBattery(composeBattery);
+        SelectiveClip.setComposeBatteryAdapter(composeBattery);
         try {
             Class<?> cls = Reflect.findClass(
                     "com.android.systemui.statusbar.phone.DarkIconDispatcherImpl", cl);
@@ -365,6 +392,52 @@ final class SystemUiController {
 
     private void hookContentRootDraw(ClassLoader cl) {
         HolePuncher.setRootHook(this::hookChainFor);
+    }
+
+    private void hookBatteryBinder(ClassLoader cl) {
+        try {
+            Class<?> binder = Class.forName("com.android.systemui.statusbar.pipeline.battery.ui.binder.UnifiedBatteryViewBinder", false, cl);
+            Class<?> compose = Class.forName("androidx.compose.ui.platform.ComposeView", false, cl);
+            Class<?> factory = Class.forName("com.android.systemui.statusbar.pipeline.battery.ui.viewmodel.BatteryViewModel$Factory", false, cl);
+            Class<?> flow = Class.forName("kotlinx.coroutines.flow.Flow", false, cl);
+            var method = binder.getDeclaredMethod("bind", compose, factory, flow);
+            module.hook(method).intercept(chain -> {
+                Object result = chain.proceed();
+                if (chain.getArg(0) instanceof View view) {
+                    handler.post(() -> {
+                        iconScanner.markBattery(view);
+                        nextIconScanAt = 0;
+                        markDirty();
+                    });
+                }
+                return result;
+            });
+        } catch (Throwable ignored) {
+            // Older ROMs use a battery View; a shared Compose host is never clipped.
+        }
+    }
+
+    private final java.util.Map<java.lang.reflect.Method, Boolean> selectiveDrawHooks = new java.util.HashMap<>();
+
+    private boolean hookIconDraw(View view) {
+        String entry = view instanceof ViewGroup ? "dispatchDraw" : "onDraw";
+        for (Class<?> owner = view.getClass(); owner != null && owner != View.class;
+             owner = owner.getSuperclass()) {
+            try {
+                var method = owner.getDeclaredMethod(entry, android.graphics.Canvas.class);
+                if ("dispatchDraw".equals(entry)) {
+                    hookDrawClass(owner);
+                    return hookedClasses.contains(owner);
+                }
+                return selectiveDrawHooks.computeIfAbsent(method, m ->
+                        hookDrawMethod(m.getDeclaringClass(), m, entry));
+            } catch (NoSuchMethodException ignored) {
+                // The draw implementation may be inherited (e.g. a TextView clock).
+            } catch (RuntimeException | LinkageError ignored) {
+                return false;
+            }
+        }
+        return false;
     }
 
     private void hookChainFor(View v) {
@@ -462,15 +535,25 @@ final class SystemUiController {
         try {
             module.hook(method).intercept(chain -> {
                 Object receiver = chain.getThisObject();
-                if (!(receiver instanceof View view) || !HolePuncher.isRootFast(view)
+                if (!(receiver instanceof View view)
                         || !(chain.getArg(0) instanceof android.graphics.Canvas canvas)) {
                     return chain.proceed();
                 }
-                int saved = HolePuncher.beginClip(canvas, view);
+                boolean selective = SelectiveClip.isTarget(view);
+                boolean legacy = !selective && HolePuncher.isRootFast(view);
+                if (!selective && !legacy) {
+                    return chain.proceed();
+                }
+                int saved = selective
+                        ? SelectiveClip.beginClip(canvas, view)
+                        : HolePuncher.beginClip(canvas, view);
                 try {
                     return chain.proceed();
                 } finally {
-                    if (saved >= 0) HolePuncher.endClip(canvas, saved);
+                    if (saved >= 0) {
+                        if (selective) SelectiveClip.endClip(canvas, saved);
+                        else HolePuncher.endClip(canvas, saved);
+                    }
                 }
             });
             Log.diag("POEM hole hook=" + what + " on " + owner.getName());
@@ -533,6 +616,7 @@ final class SystemUiController {
     private void onStatusBarAttached(View window) {
 
         statusRef = new WeakReference<>(window);
+        nextIconScanAt = 0;
         Context ctx = window.getContext();
         boolean first = context == null;
         context = ctx;
@@ -605,6 +689,7 @@ final class SystemUiController {
             }
             // Restore the live status if the settings app process was recreated.
             playbackStatus.report(context, engine.state());
+            playbackStatus.reportIcons(context, lastIconInventory);
             if (configDirty) {
                 markDirty();
             }
@@ -644,6 +729,7 @@ final class SystemUiController {
         }
         enabledPoems = snapshot.enabledPoems();
         config = parsed;
+        iconChoices = IconOcclusion.read(parsed.iconOcclusion);
         engine.configure(parsed, enabledPoems);
         runtime.updateMotion(parsed.speedPx, parsed.bobEnabled);
         configReady = true;
@@ -812,6 +898,7 @@ final class SystemUiController {
         refreshLockscreenState();
         noteScreenForRecording();
         maybeReloadConfig();
+        refreshIconInventory();
         String primaryPause = screen.primaryPauseReason(config.enabled, config.lockscreenPause);
         if (primaryPause != null) {
             engine.tick(true, primaryPause);
@@ -842,6 +929,7 @@ final class SystemUiController {
         }
         updateGeometry(container, directionChanged);
         runtime.setOccludeHost(screen.locked() ? lockOccludeRoot(container) : container);
+        refreshSelectiveTargets(container);
         noteStatusBarVisibility(container);
         refreshCutout(container);
         maybeLogStats();
@@ -917,6 +1005,107 @@ final class SystemUiController {
         }
     }
 
+    private void refreshIconInventory() {
+        boolean lockedNow = screen.locked();
+        if (lockedNow != lastIconScanLocked) {
+            // 锁屏/解锁切换的是两棵不同的窗口树，旧目标必须整体作废。
+            lastIconScanLocked = lockedNow;
+            iconScan = null;
+            lastIconInventory = null;
+            nextIconScanAt = 0;
+            SelectiveClip.clear();
+        }
+        if (!screen.interactive() || (lockedNow && config.lockscreenPause)) {
+            iconScan = null;
+            nextIconScanAt = 0;
+            return;
+        }
+        View root = scanIconRoot(lockedNow);
+        if (root == null || !root.isAttachedToWindow() || !root.isShown()
+                || root.getWidth() <= 0 || root.getHeight() <= 0) {
+            // 下拉通知栏、解锁动画、窗口重建的瞬间可能暂时不可见；保留状态但清目标，稍后重试。
+            iconScan = null;
+            nextIconScanAt = 0;
+            scheduleTick(500L);
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        if (now < nextIconScanAt) return;
+        nextIconScanAt = now + 1_500L;
+        watchIconLayout(root);
+        try {
+            iconScan = iconScanner.scan(root, this::hookIconDraw);
+            if (!iconScan.inventory().equals(lastIconInventory)) {
+                lastIconInventory = iconScan.inventory();
+                playbackStatus.reportIcons(context, lastIconInventory);
+                if (Log.debug()) Log.diag("POEM icon scan " + lastIconInventory);
+            }
+        } catch (Throwable t) {
+            iconScan = null;
+            if (lastIconInventory != null) {
+                lastIconInventory = null;
+                playbackStatus.reportIcons(context, null);
+            }
+            if (Log.debug()) Log.diag("POEM icon scan failed: " + t.getClass().getSimpleName());
+        }
+    }
+
+    /** 解锁扫状态栏窗口；锁屏扫锁屏顶栏（KeyguardStatusBarView），这样才能逐图标。 */
+    private View scanIconRoot(boolean lockedNow) {
+        if (!lockedNow) return statusRef.get();
+        View lock = lockRef.get();
+        if (lock == null || !lock.isAttachedToWindow() || !lock.isShown()) lock = findLockMountHost();
+        return lockOccludeRoot(lock);
+    }
+
+    private void watchIconLayout(View root) {
+        View previous = iconLayoutWatch.get();
+        if (previous == root) return;
+        if (previous != null) previous.removeOnLayoutChangeListener(iconLayoutListener);
+        iconLayoutWatch = new WeakReference<>(root);
+        root.addOnLayoutChangeListener(iconLayoutListener);
+    }
+
+    private void clearIconScan() {
+        iconScan = null;
+        nextIconScanAt = 0;
+        lastIconInventory = null;
+        playbackStatus.reportIcons(context, null);
+    }
+
+    private void refreshSelectiveTargets(View container) {
+        boolean enabled = container != null && iconScan != null
+                && (!iconScan.targets().isEmpty() || iconScan.composeBattery() != null
+                        || iconChoices.length() > 0);
+        runtime.setSelectiveClipEnabled(enabled);
+        if (!enabled || iconScan == null) {
+            SelectiveClip.setTargets(List.of());
+            SelectiveClip.selectComposeBattery(null);
+            runtime.setIconTunnels(List.of());
+            return;
+        }
+        var selected = new java.util.ArrayList<View>();
+        var iconTunnels = new java.util.ArrayList<HoleRects.Hole>();
+        int[] loc = new int[2];
+        for (StatusIconScanner.Target target : iconScan.targets()) {
+            View view = target.view();
+            if (!view.isAttachedToWindow()) continue;
+            if (IconOcclusion.selected(iconChoices, target.key())) {
+                selected.add(view);
+            } else if (view.getWidth() > 0) {
+                // 未勾选 = 图标优先：把图标矩形变成动态隧道洞，诗句绕行，
+                // 避免镂空图标和诗句重叠。坐标是屏幕系，与用户洞一致。
+                view.getLocationOnScreen(loc);
+                iconTunnels.add(new HoleRects.Hole(loc[0], loc[0] + view.getWidth(),
+                        HoleRects.Mode.TUNNEL, -1, true));
+            }
+        }
+        SelectiveClip.setTargets(selected);
+        SelectiveClip.selectComposeBattery(IconOcclusion.selected(iconChoices, "battery")
+                ? iconScan.composeBattery() : null);
+        runtime.setIconTunnels(iconTunnels);
+    }
+
     private void refreshCutout(View container) {
         // 容器高度取实测值；取不到时用系统状态栏高度，再不行按密度估算，
         // 状态栏高度取当前设备的资源，不写死像素值。
@@ -954,7 +1143,13 @@ final class SystemUiController {
     }
 
     private void maybeLogStats() {
-        if (Log.debug() && HolePuncher.hasAppliedClip()) {
+        if (Log.debug() && runtime.isSelectiveClipEnabled()) {
+            String targets = SelectiveClip.targetNames();
+            if (!targets.equals(lastClippedRoot)) {
+                lastClippedRoot = targets;
+                Log.diag("POEM selective clip active targets=" + targets);
+            }
+        } else if (Log.debug() && HolePuncher.hasAppliedClip()) {
             String root = HolePuncher.rootName();
             if (!root.equals(lastClippedRoot)) {
                 lastClippedRoot = root;
@@ -1058,6 +1253,9 @@ final class SystemUiController {
     private final FeatureGuard.Body occludeBody = () -> runtime.updateOcclusion(
             frameL, frameT, frameR, frameB);
 
+    private final FeatureGuard.Body selectiveBody = () -> runtime.updateOcclusion(
+            frameL, frameT, frameR, frameB);
+
     private final RuntimeListener runtimeListener = new RuntimeListener();
 
     private final class RuntimeListener implements PoemRuntime.Listener {
@@ -1067,7 +1265,11 @@ final class SystemUiController {
             frameT = top;
             frameR = right;
             frameB = bottom;
-            guard.guardFast("occlude", occludeBody);
+            if (runtime.isSelectiveClipEnabled()) {
+                selectiveGuard.guardFast("selective-occlude", selectiveBody);
+            } else {
+                guard.guardFast("occlude", occludeBody);
+            }
         }
 
         @Override
@@ -1082,6 +1284,7 @@ final class SystemUiController {
 
         @Override
         public void onOverlayDetached() {
+            SelectiveClip.clear();
             colorSampler.stopTracking();
             // 层被摘掉就必须退出 CRAWL，否则重挂后引擎不会再发起帧回调。
             engine.pause("view-detached");

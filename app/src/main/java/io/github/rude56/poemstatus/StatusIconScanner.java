@@ -1,0 +1,195 @@
+package io.github.rude56.poemstatus;
+
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ImageView;
+import android.widget.TextView;
+
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.function.Predicate;
+
+/** Scans the currently bound status-bar window: the unlocked status bar, or the keyguard status bar while locked. */
+final class StatusIconScanner {
+    private static final int MAX_VIEWS = 384;
+    private final Map<Class<?>, Method> slotMethods = new HashMap<>();
+    private final WeakHashMap<View, Boolean> boundBatteries = new WeakHashMap<>();
+    private ComposeBatteryClip composeBattery;
+
+    record Target(String key, View view) {}
+    record Scan(List<String> inventory, List<Target> targets, Object composeBattery) {}
+
+    void markBattery(View view) { boundBatteries.put(view, true); }
+    void setComposeBattery(ComposeBatteryClip clip) { composeBattery = clip; }
+
+    Scan scan(View root, Predicate<View> installDrawHook) {
+        var keys = new ArrayList<String>();
+        var targets = new ArrayList<Target>();
+        var batteries = new ArrayList<Object>(1);
+        var seen = new java.util.HashSet<String>();
+        visit(root, 0, null, null, new int[]{MAX_VIEWS}, installDrawHook, keys, targets, batteries, seen);
+        Object battery = batteries.size() == 1 ? batteries.get(0) : null;
+        if (battery != null) addKey(seen, keys, "battery");
+        else if (!batteries.isEmpty()) addKey(seen, keys, IconOcclusion.unsupported("battery"));
+        return new Scan(IconOcclusion.cleanInventory(keys), targets, battery);
+    }
+
+    private void visit(View view, int depth, String group, String composeKey,
+                       int[] budget, Predicate<View> hook, List<String> keys, List<Target> targets,
+                       List<Object> batteries, java.util.HashSet<String> seen) {
+        if (depth > 24 || budget[0]-- <= 0 || targets.size() >= IconOcclusion.MAX_ICONS
+                || !view.isAttachedToWindow() || !view.isShown() || view.getAlpha() <= 0f
+                || view.getWidth() <= 0 || view.getHeight() <= 0) return;
+        String id = resourceName(view);
+        String type = view.getClass().getName();
+        if (type.startsWith(PoemRuntime.class.getName()) || id.equals("heads_up_status_bar_view")) return;
+        if (type.contains("AxDynamicBar") || type.contains("DynamicIsland")) {
+            // 灵动岛/胶囊本身作为一个整体条目；不再深入它的 Compose 子树。
+            if (!hasTarget(targets, "island")) {
+                boolean eligible = targets.size() < IconOcclusion.MAX_ICONS
+                        && ownsDispatchDraw(view.getClass()) && hook.test(view);
+                addKey(seen, keys, eligible ? "island" : IconOcclusion.unsupported("island"));
+                if (eligible) targets.add(new Target("island", view));
+            }
+            return;
+        }
+        if (id.equals("notificationIcons") || id.equals("notification_icons")
+                || type.endsWith("NotificationIconContainer")) group = "notification:";
+        if (id.equals("statusIcons") || id.equals("status_icons")
+                || type.endsWith("StatusIconContainer")) group = "status:";
+
+        String key = null;
+        if (view instanceof TextView && (id.equals("clock") || type.endsWith(".Clock"))) {
+            key = "clock";
+        } else if (type.endsWith("BatteryMeterView")) {
+            key = "battery";
+        } else if (type.endsWith("LyricTextView") || id.equals("lyric_text")
+                || id.startsWith("lyric")) {
+            // 系统状态栏歌词：和灵动岛一样按整体识别，不深入子树。
+            key = "lyric";
+        } else if (type.equals("androidx.compose.ui.platform.ComposeView")) {
+            String host = composeHostKey(view);
+            if (host == null && boundBatteries.containsKey(view)) host = "battery";
+            if (host != null) composeKey = host;
+        } else if (type.equals("androidx.compose.ui.platform.AndroidComposeView")) {
+            if (composeKey != null) {
+                key = composeKey;
+            } else {
+                Object battery = composeBattery == null ? null : composeBattery.find(view);
+                if (battery != null && !batteries.contains(battery)) batteries.add(battery);
+                addKey(seen, keys, IconOcclusion.unsupported("compose"));
+            }
+        } else if (group != null || type.startsWith("com.android.systemui.statusbar.")) {
+            if ("notification:".equals(group)) {
+                // 通知合并为一个分组；只裁单个图标，不给容器挂整棵子树的钩子。
+                if (!(view instanceof ViewGroup)) {
+                    key = IconOcclusion.NOTIFICATION;
+                }
+            } else {
+                String slot = slot(view);
+                if (slot != null) {
+                    key = slot.equals("battery") ? "battery" : "status:" + slot;
+                } else if (group != null && view instanceof ImageView && !id.isEmpty()) {
+                    key = group + id;
+                } else if (group != null && view instanceof ImageView) {
+                    addKey(seen, keys, IconOcclusion.unsupported(group.equals("status:") ? "status" : "notifications"));
+                }
+            }
+        }
+        if (IconOcclusion.validKey(key)) {
+            boolean eligible = targets.size() < IconOcclusion.MAX_ICONS && hook.test(view);
+            addKey(seen, keys, eligible ? key : IconOcclusion.unsupported(key));
+            if (eligible) targets.add(new Target(key, view));
+            // A recognized icon may have multiple drawing children, but is one logical entry.
+            return;
+        }
+        if (view instanceof ViewGroup children) {
+            for (int i = 0; i < children.getChildCount() && budget[0] > 0; i++) {
+                visit(children.getChildAt(i), depth + 1, group, composeKey, budget, hook, keys, targets, batteries, seen);
+            }
+        }
+    }
+
+    /** 去重判定用 HashSet，避免列表 contains 的 O(n²) 扫描。 */
+    private static void addKey(java.util.HashSet<String> seen, List<String> keys, String key) {
+        if (seen.add(key)) keys.add(key);
+    }
+
+    /** 电量/灵动岛在这台 ROM 上是无 id 的 ComposeView，只能按宿主位置识别。 */
+    private static String composeHostKey(View view) {
+        if (!(view.getParent() instanceof ViewGroup parent)) return null;
+        String parentId = resourceName(parent);
+        if ("system_icons".equals(parentId) && hasStatusIconSibling(parent)) {
+            return "battery";
+        }
+        if ("status_bar_start_side_except_heads_up".equals(parentId)
+                || "status_bar_start_side_content".equals(parentId)) {
+            return "island";
+        }
+        return null;
+    }
+
+    private static boolean hasStatusIconSibling(ViewGroup parent) {
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            if (parent.getChildAt(i).getClass().getName().endsWith("StatusIconContainer")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasTarget(List<Target> targets, String key) {
+        for (Target target : targets) {
+            if (target.key().equals(key)) return true;
+        }
+        return false;
+    }
+
+    /** 只裁自己重写了 dispatchDraw 的类，不碰 ViewGroup 等全进程基类。 */
+    private static boolean ownsDispatchDraw(Class<?> type) {
+        for (Class<?> c = type; c != null && c != View.class; c = c.getSuperclass()) {
+            String name = c.getName();
+            if ("android.view.ViewGroup".equals(name) || "android.view.View".equals(name)
+                    || "android.widget.FrameLayout".equals(name)
+                    || "android.widget.LinearLayout".equals(name)
+                    || "android.widget.RelativeLayout".equals(name)) {
+                return false;
+            }
+            try {
+                c.getDeclaredMethod("dispatchDraw", android.graphics.Canvas.class);
+                return true;
+            } catch (NoSuchMethodException ignored) {
+            }
+        }
+        return false;
+    }
+
+    private String slot(View view) {
+        try {
+            Class<?> type = view.getClass();
+            if (!slotMethods.containsKey(type)) {
+                Method getter;
+                try { getter = type.getMethod("getSlot"); }
+                catch (NoSuchMethodException ignored) { getter = null; }
+                slotMethods.put(type, getter);
+            }
+            Method getter = slotMethods.get(type);
+            if (getter != null && getter.invoke(view) instanceof String slot
+                    && IconOcclusion.validKey(slot)) return slot;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        }
+        return null;
+    }
+
+    private static String resourceName(View view) {
+        if (view.getId() != View.NO_ID) {
+            try { return view.getResources().getResourceEntryName(view.getId()); }
+            catch (android.content.res.Resources.NotFoundException ignored) { }
+        }
+        return "";
+    }
+}

@@ -4,6 +4,8 @@ import android.content.Context;
 import android.os.IBinder;
 import android.os.Bundle;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 
@@ -23,6 +25,7 @@ final class PlaybackStatusReporter {
         return thread;
     });
     private Report pending;
+    private IconReport pendingIcons;
     private boolean sending;
 
     void report(Context context, PoemEngine.State phase) { enqueue(context, phase.name()); }
@@ -32,6 +35,17 @@ final class PlaybackStatusReporter {
         if (context == null) return;
         Context app = context.getApplicationContext();
         pending = new Report(app != null ? app : context, phase);
+        scheduleSend();
+    }
+
+    synchronized void reportIcons(Context context, List<String> icons) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        pendingIcons = new IconReport(app != null ? app : context, icons);
+        scheduleSend();
+    }
+
+    private void scheduleSend() {
         if (sending) return;
         sending = true;
         worker.execute(this::sendPending);
@@ -40,27 +54,42 @@ final class PlaybackStatusReporter {
     private void sendPending() {
         while (true) {
             Report report;
+            IconReport iconReport;
             synchronized (this) {
                 report = pending;
                 pending = null;
-                if (report == null) {
+                iconReport = pendingIcons;
+                pendingIcons = null;
+                if (report == null && iconReport == null) {
                     sending = false;
                     return;
                 }
             }
             // Keep at most one pending snapshot if the provider is slow; never block a frame.
-            try {
+            if (report != null) {
                 Bundle extras = new Bundle();
-                extras.putString("token", FeatureAudit.PROVIDER_TOKEN);
-                extras.putBinder(SESSION_KEY, session);
                 extras.putString(PHASE_KEY, report.phase());
-                report.context().getContentResolver().call(
-                        FeatureAudit.PROVIDER_AUTHORITY, METHOD, null, extras);
-            } catch (RuntimeException ignored) {
-                // The next phase change or configuration refresh will resend the current state.
+                send(report.context(), METHOD, extras);
+            }
+            if (iconReport != null) {
+                Bundle extras = new Bundle();
+                List<String> icons = iconReport.icons();
+                extras.putStringArrayList(IconOcclusion.ICONS, icons == null ? null : new ArrayList<>(icons));
+                send(iconReport.context(), IconOcclusion.METHOD, extras);
             }
         }
     }
 
+    private void send(Context context, String method, Bundle extras) {
+        try {
+            extras.putString("token", FeatureAudit.PROVIDER_TOKEN);
+            extras.putBinder(SESSION_KEY, session);
+            context.getContentResolver().call(FeatureAudit.PROVIDER_AUTHORITY, method, null, extras);
+        } catch (RuntimeException ignored) {
+            // The next change or configuration fetch will resend the current state.
+        }
+    }
+
     private record Report(Context context, String phase) {}
+    private record IconReport(Context context, List<String> icons) {}
 }

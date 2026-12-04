@@ -30,6 +30,8 @@ public final class ConfigProvider extends ContentProvider {
         return PLAYBACK.state();
     }
 
+    public static StateFlow<java.util.List<String>> scannedIcons() { return PLAYBACK.icons(); }
+
     @Override
     public boolean onCreate() {
         return true;
@@ -40,15 +42,41 @@ public final class ConfigProvider extends ContentProvider {
             acceptPlaybackStatus(extras);
             return null;
         }
+        if (IconOcclusion.METHOD.equals(method)) {
+            acceptIcons(extras);
+            return null;
+        }
         return FeatureAudit.PROVIDER_LOG_METHOD.equals(method) ? acceptLog(extras) : null;
+    }
+
+    private void acceptIcons(Bundle extras) {
+        try {
+            if (!reportAllowed(extras)) return;
+            IBinder session = extras.getBinder(PlaybackStatusReporter.SESSION_KEY);
+            var raw = extras.getStringArrayList(IconOcclusion.ICONS);
+            if (session != null && (raw == null || raw.size() <= IconOcclusion.MAX_ICONS)) {
+                var cleaned = raw == null ? null : IconOcclusion.cleanInventory(raw);
+                Context ctx = getContext();
+                if (cleaned != null && ctx != null) {
+                    // 扫描到的类型立即并入持久目录，这样图标消失后设置页仍然保留选项。
+                    ConfigStore.saveIconCatalog(ctx,
+                            IconOcclusion.mergeCatalog(ConfigStore.readIconCatalog(ctx), cleaned));
+                }
+                PLAYBACK.updateIcons(session, cleaned);
+            }
+        } catch (RuntimeException ignored) {
+            // Ignore malformed reports.
+        }
+    }
+
+    private boolean reportAllowed(Bundle extras) {
+        return FeatureAudit.SCOPE_PACKAGE.equals(getCallingPackage()) && extras != null
+                && FeatureAudit.PROVIDER_TOKEN.equals(extras.getString("token"));
     }
 
     private void acceptPlaybackStatus(Bundle extras) {
         try {
-            if (!FeatureAudit.SCOPE_PACKAGE.equals(getCallingPackage()) || extras == null
-                    || !FeatureAudit.PROVIDER_TOKEN.equals(extras.getString("token"))) {
-                return;
-            }
+            if (!reportAllowed(extras)) return;
             IBinder session = extras.getBinder(PlaybackStatusReporter.SESSION_KEY);
             String phase = extras.getString(PlaybackStatusReporter.PHASE_KEY);
             if (session != null && phase != null) {

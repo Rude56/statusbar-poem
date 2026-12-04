@@ -65,6 +65,7 @@ import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
+import top.yukonga.miuix.kmp.theme.MiuixTheme.isDynamicColor
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
@@ -181,22 +182,25 @@ private fun StatusCardMiuix(
     onClick: () -> Unit,
 ) {
 
+    val monet = isDynamicColor
     val isDark = isInDarkTheme()
     val container = when (state.tone) {
-        HomeTone.PLAYING -> if (isDark) Color(0xFF1E3A2E) else Color(0xFFDFFAE4)
+        HomeTone.PLAYING -> if (monet) colorScheme.primaryContainer
+            else if (isDark) Color(0xFF1E3A2E) else Color(0xFFDFFAE4)
         HomeTone.OFF, HomeTone.CLOCK, HomeTone.WAITING -> colorScheme.surfaceContainer
         HomeTone.NOT_CONNECTED, HomeTone.EMPTY_LIBRARY, HomeTone.NO_POEMS ->
             if (isDark) Color(0xFF3A1E1E) else Color(0xFFF8E2E2)
     }
     val content = when (state.tone) {
-        HomeTone.PLAYING -> if (isDark) Color(0xFFB8F0C8) else Color(0xFF111111)
+        HomeTone.PLAYING -> if (monet) colorScheme.onPrimaryContainer
+            else if (isDark) Color(0xFFB8F0C8) else Color(0xFF111111)
         HomeTone.OFF, HomeTone.CLOCK, HomeTone.WAITING -> colorScheme.onSurface
         HomeTone.NOT_CONNECTED, HomeTone.EMPTY_LIBRARY, HomeTone.NO_POEMS ->
             if (isDark) Color(0xFFF7C0C0) else Color(0xFF111111)
     }
 
     val iconColor = when (state.tone) {
-        HomeTone.PLAYING -> Color(0xFF36D167)
+        HomeTone.PLAYING -> if (monet) colorScheme.primary else Color(0xFF36D167)
         HomeTone.OFF, HomeTone.CLOCK, HomeTone.WAITING -> colorScheme.onSurfaceVariantSummary
         HomeTone.NOT_CONNECTED, HomeTone.EMPTY_LIBRARY, HomeTone.NO_POEMS -> if (isDark) {
             Color(0xFFFF5C5C)
