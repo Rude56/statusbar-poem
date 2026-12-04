@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'feature/**' ]
     paths: ['app/**', 'gradle/**', '*.gradle', 'gradle.properties', 'gradlew*', '.github/actions/**', '.github/workflows/build.yml']
   pull_request:
     paths: ['app/**', 'gradle/**', '*.gradle', 'gradle.properties', 'gradlew*', '.github/actions/**', '.github/workflows/build.yml']
