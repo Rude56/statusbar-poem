@@ -7,12 +7,6 @@ on:
   pull_request:
     paths: ['app/**', 'gradle/**', '*.gradle', 'gradle.properties', 'gradlew*', '.github/actions/**', '.github/workflows/build.yml']
   workflow_dispatch:
-    inputs:
-      release:
-        description: 使用正式密钥签名（仅 main 分支）
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -21,27 +15,18 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - name: Reject a release request outside main
-        if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref != 'refs/heads/main'
-        run: echo '::error::正式签名只允许在 main 分支手动运行。'; exit 1
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: ./.github/actions/android-build
       - name: Unit tests and lint
         run: ./gradlew :app:test :app:lintDebug --no-daemon
-      - name: Build test APK
-        if: github.event_name != 'pull_request' && !inputs.release
-        run: ./gradlew :app:assembleDebug --no-daemon
-      - name: Upload test APK
-        if: github.event_name != 'pull_request' && !inputs.release
-        uses: ./.github/actions/apk-artifact
-        with:
-          variant: debug
 
   release:
     needs: check
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/feature/'))
     environment: release
     runs-on: ubuntu-latest
     steps:
