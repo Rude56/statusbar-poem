@@ -6,7 +6,6 @@ public final class FramePacer {
     public static final int TARGET_FPS = MAX_FPS;
     public static final long TARGET_FRAME_NS = 1_000_000_000L / TARGET_FPS;
     public static final float MIN_DRAW_DELTA_PX = 1f;
-    public static final long MAX_ADAPTIVE_INTERVAL_NS = 100_000_000L;
     public static final int PX_PER_FRAME = 8;
     private FramePacer() {
     }

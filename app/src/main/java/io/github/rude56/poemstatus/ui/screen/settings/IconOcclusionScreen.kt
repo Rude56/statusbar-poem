@@ -46,22 +46,25 @@ fun IconOcclusionScreen() {
     val choices = AppState.config.value.iconOcclusion
     var savedCatalog by remember { mutableStateOf(ConfigStore.readIconCatalog(context)) }
 
-    // 扫描到的新类型立即并入持久目录：图标以后消失，选项也不会跟着消失。
+    // 扫描到的类型立即并入持久目录：与 Provider 上报共用同一个原子合并入口
+    // （两处各自「读-改-写」会互相覆盖丢条目）；返回值始终是磁盘上的最新目录，
+    // 直接刷新本地状态，Provider 侧已保存的类型不会等到页面重建才出现。
     LaunchedEffect(liveIcons) {
-        val stored = ConfigStore.readIconCatalog(context)
-        val merged = IconOcclusion.mergeCatalog(stored, liveIcons.orEmpty())
-        if (merged != stored) {
-            ConfigStore.saveIconCatalog(context, merged)
-            savedCatalog = merged
-        }
+        savedCatalog = ConfigStore.mergeIconCatalog(context, liveIcons.orEmpty())
     }
 
     val keys = IconOcclusion.displayCatalog(savedCatalog, liveIcons.orEmpty())
     val title = stringResource(R.string.icon_occlusion_title)
+    val hint = stringResource(R.string.icon_occlusion_hint)
     val miuix = LocalUiMode.current == UiMode.Miuix
     val onBack: () -> Unit = { navigator.pop() }
     val body: @Composable (androidx.compose.foundation.layout.PaddingValues) -> Unit = { padding ->
         LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = padding) {
+            // 开关语义不直观：勾选是「诗句盖过图标」，不是「保护图标」；页首固定说明。
+            item {
+                if (miuix) MiuixText(hint, Modifier.padding(16.dp))
+                else Text(hint, Modifier.padding(16.dp))
+            }
             items(keys, key = { it }) { key ->
                 val label = iconName(key)
                 if (IconOcclusion.controllable(key)) {
@@ -114,10 +117,10 @@ fun IconOcclusionScreen() {
 private fun iconName(key: String): String {
     // 已知类型用显示名，厂商自定义类型保留原名。
     val id = when (key.removePrefix("unsupported:").removePrefix("status:")) {
-        "clock" -> R.string.icon_occlusion_clock
-        "battery" -> R.string.icon_occlusion_battery
-        "island" -> R.string.icon_occlusion_island
-        "lyric" -> R.string.icon_occlusion_lyric
+        IconOcclusion.CLOCK -> R.string.icon_occlusion_clock
+        IconOcclusion.BATTERY -> R.string.icon_occlusion_battery
+        IconOcclusion.ISLAND -> R.string.icon_occlusion_island
+        IconOcclusion.LYRIC -> R.string.icon_occlusion_lyric
         "wifi" -> R.string.icon_occlusion_wifi
         "mobile" -> R.string.icon_occlusion_mobile
         "alarm_clock" -> R.string.icon_occlusion_alarm

@@ -34,9 +34,21 @@ public class IconOcclusionTest {
     @Test public void explicitOffIsNotTheLegacyDefaultAndUnsupportedIsNeverSelected() {
         String off = IconOcclusion.withChoice("", "status:wifi", false);
         assertFalse(IconOcclusion.selected(off, "status:wifi"));
+        // 纯函数层的兜底：无法解析时按默认值回答。系统层不允许把损坏配置喂到这里，
+        // 调用方必须用 tryRead() 区分「空配置」与「损坏配置」并保留上次有效值（见 applyConfig）。
         assertTrue(IconOcclusion.selected("malformed", "status:wifi"));
         assertFalse(IconOcclusion.selected("{\"unsupported:compose\":true}", "unsupported:compose"));
         assertEquals(off, IconOcclusion.withChoice(off, "unsupported:compose", true));
+    }
+
+    /** tryRead 必须区分空配置（空对象）与损坏配置（null），损坏时调用方保留上次有效值。 */
+    @Test public void tryReadSeparatesEmptyConfigFromCorruptConfig() {
+        assertEquals(0, IconOcclusion.tryRead("").length());
+        assertNull(IconOcclusion.tryRead("malformed"));
+        assertNull(IconOcclusion.tryRead("{\"status:wifi\":"));
+        assertEquals(1, IconOcclusion.tryRead("{\"status:wifi\":false}").length());
+        // null 输入按空配置处理，不算损坏。
+        assertEquals(0, IconOcclusion.tryRead(null).length());
     }
 
     @Test public void inventoryIncludesDistinctStableKeysOnly() {
@@ -79,5 +91,16 @@ public class IconOcclusionTest {
         String merged = IconOcclusion.mergeCatalog("", List.of("notification:com.a", "notification:com.b"));
         assertTrue(merged.contains("\"notification\""));
         assertFalse(merged.contains("notification:com"));
+    }
+
+    /** 与默认值等价的选择不落盘：选择集只保留非默认项，反复开关不会膨胀。 */
+    @Test public void withChoiceDropsEntriesEqualToDefault() {
+        String json = IconOcclusion.withChoice("", "status:wifi", true);
+        assertEquals("", json);
+        String off = IconOcclusion.withChoice("", "status:wifi", false);
+        assertEquals("{\"status:wifi\":false}", off);
+        assertEquals(off, IconOcclusion.withChoice(off, "status:wifi", false));
+        assertEquals("", IconOcclusion.withChoice(off, "status:wifi", true));
+        assertTrue(IconOcclusion.selected(IconOcclusion.withChoice(off, "status:wifi", true), "status:wifi"));
     }
 }

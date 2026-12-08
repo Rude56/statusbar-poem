@@ -184,9 +184,11 @@ public class SourceAuditTest {
 
         for (String route : new String[]{"Route.Status", "Route.Appearance", "Route.Holes",
                 "Route.HoleEdit", "Route.HoleNew", "Route.Whitelist", "Route.About",
-                "Route.PoemEdit"}) {
+                "Route.PoemEdit", "Route.IconOcclusion"}) {
             assertTrue("二级页必须注册: " + route, activity.contains("entry<" + route + ">"));
         }
+        assertTrue("设置页必须能进图标遮挡页",
+                source("ui/screen/settings/SettingsScreen.kt").contains("navigator.push(Route.IconOcclusion)"));
 
         assertTrue("根页必须禁用侧滑",
                 activity.contains("entry<Route.Main>(swipeDismiss = NavSwipeDirection.None)"));
@@ -805,6 +807,7 @@ public class SourceAuditTest {
         assertTrue("必须有关于页面分支", activity.contains("entry<Route.About>"));
         assertTrue("必须有外观页面分支", activity.contains("entry<Route.Appearance>"));
         assertTrue("必须有状态页面分支", activity.contains("entry<Route.Status>"));
+        assertTrue("必须有图标遮挡页面分支", activity.contains("entry<Route.IconOcclusion>"));
         String library = source("ui/screen/library/LibraryMaterial.kt");
         assertTrue("LazyColumn 必须使用稳定 key", library.contains("key = { _, poem -> poem.id }"));
 

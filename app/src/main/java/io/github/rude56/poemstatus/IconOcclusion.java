@@ -18,15 +18,21 @@ public final class IconOcclusion {
     private static final String UNSUPPORTED = "unsupported:";
     private static final Pattern KEY = Pattern.compile("[a-zA-Z0-9_.:-]{1,160}");
 
+    /** 特殊键：扫描器、裁剪器与设置页共享，不要在多处写字面量。 */
+    public static final String CLOCK = "clock";
+    public static final String BATTERY = "battery";
+    public static final String ISLAND = "island";
+    public static final String LYRIC = "lyric";
+
     /**
      * 固定类型目录：设置页始终展示这些条目，不管当前状态栏上有没有出现。
      * 扫描到的额外类型再追加到后面并持久化保存。
      */
     static final List<String> CATALOG = List.of(
-            "clock",
-            "battery",
-            "island",
-            "lyric",
+            CLOCK,
+            BATTERY,
+            ISLAND,
+            LYRIC,
             "status:wifi",
             "status:mobile",
             "status:alarm_clock",
@@ -63,12 +69,18 @@ public final class IconOcclusion {
         String group = groupKey(key);
         if (!controllable(group)) return json;
         JSONObject choices = read(json);
+        // 与默认值等价的条目直接删除：选择集只保留非默认选择，反复开关不会无限膨胀。
+        boolean isDefault = group.startsWith("status:") || group.equals(NOTIFICATION);
         try {
-            choices.put(group, enabled);
+            if (enabled == isDefault) {
+                choices.remove(group);
+            } else {
+                choices.put(group, enabled);
+            }
         } catch (JSONException ignored) {
             return json;
         }
-        return choices.toString();
+        return choices.length() == 0 ? "" : choices.toString();
     }
 
     /** 把任意通知条目（含历史按应用/ID 的条目）统一映射到单一分组。 */
@@ -136,10 +148,21 @@ public final class IconOcclusion {
     }
 
     static JSONObject read(String json) {
+        JSONObject parsed = tryRead(json);
+        return parsed != null ? parsed : new JSONObject();
+    }
+
+    /**
+     * 与 {@link #read(String)} 的区别：JSON 非空但解析失败时返回 {@code null}，
+     * 让调用方区分「空配置」（回默认值）与「损坏配置」（保留上一次有效值），
+     * 避免损坏的配置静默变成「状态图标全部默认被诗句盖住」。
+     */
+    static JSONObject tryRead(String json) {
         if (json != null && !json.isEmpty()) {
             try {
                 return new JSONObject(json);
             } catch (JSONException ignored) {
+                return null;
             }
         }
         return new JSONObject();

@@ -22,11 +22,12 @@ jobs:
       - name: Unit tests and lint
         run: ./gradlew :app:test :app:lintDebug --no-daemon
 
-  release:
+  # 每次推送（main 与 feature/*）都自动构建唯一产物：
+  # 正式密钥签名的精简 release 包（minifyEnabled + shrinkResources，体积最小），
+  # 只上传 artifact，不做 GitHub Release 发布。
+  apk:
     needs: check
-    if: >-
-      github.event_name != 'pull_request' &&
-      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/feature/'))
+    if: github.event_name != 'pull_request'
     environment: release
     runs-on: ubuntu-latest
     steps:

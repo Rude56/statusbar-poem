@@ -313,7 +313,10 @@ public class PowerRegressionTest {
         String rt = read(new File(MAIN, "PoemRuntime.java"));
 
         String cfg = bodyOf(rt, "void setHoleConfig(List<HoleRects.Hole> holes)");
-        assertTrue("setHoleConfig 必须过滤停用的洞", cfg.contains("h.enabled"));
+        assertTrue("setHoleConfig 必须走共享过滤入口", cfg.contains("collectValidHoles(holes"));
+        String filter = bodyOf(rt,
+                "private static void collectValidHoles(List<HoleRects.Hole> src, List<HoleRects.Hole> dst)");
+        assertTrue("共享过滤必须剔除停用的洞", filter.contains("h.enabled"));
         String rebuild = bodyOf(rt, "private void rebuildHoles()");
         assertTrue("重建必须把过滤后的列表交给 HolePuncher",
                 rebuild.contains("HolePuncher.setHoles(configHoles)"));
@@ -448,8 +451,11 @@ public class PowerRegressionTest {
         assertTrue(attach.contains("registerConfigObserver()"));
         String observer = bodyOf(ctl, "private void registerConfigObserver()");
         assertTrue(observer.contains("FeatureAudit.PROVIDER_AUTHORITY"));
-        assertTrue(observer.contains("configDirty = true"));
-        assertTrue(observer.contains("markDirty()"));
+        assertTrue(observer.contains("registerContentObserver(uri, true, configObserver)"));
+        // onChange 的逻辑在 configObserver 字段上（保存引用以便耗尽时注销）。
+        String onChange = bodyOf(ctl, "private final ContentObserver configObserver = ");
+        assertTrue(onChange.contains("configDirty = true"));
+        assertTrue(onChange.contains("markDirty()"));
         assertTrue(source("ConfigStore.java").contains("notifyChange("));
         assertFalse(ctl.contains("RemoteConfigSource"));
     }

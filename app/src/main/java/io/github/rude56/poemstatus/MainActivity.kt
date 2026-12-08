@@ -155,7 +155,7 @@ class MainActivity : ComponentActivity() {
                                 entry<Route.Holes>(swipeDismiss = swipeDismiss) { CutoutScreen() }
                                 entry<Route.IconOcclusion>(swipeDismiss = swipeDismiss) { IconOcclusionScreen() }
                                 entry<Route.HoleEdit>(swipeDismiss = swipeDismiss) { key ->
-                                    HoleEditScreen(slot = (key as Route.HoleEdit).slot)
+                                    HoleEditScreen(slot = key.slot)
                                 }
 
                                 entry<Route.HoleNew>(swipeDismiss = swipeDismiss) {
@@ -164,7 +164,7 @@ class MainActivity : ComponentActivity() {
                                 entry<Route.Whitelist>(swipeDismiss = swipeDismiss) { WhitelistScreen() }
                                 entry<Route.About>(swipeDismiss = swipeDismiss) { AboutScreen() }
                                 entry<Route.PoemEdit>(swipeDismiss = swipeDismiss) { key ->
-                                    PoemEditScreen(poemId = (key as Route.PoemEdit).poemId)
+                                    PoemEditScreen(poemId = key.poemId)
                                 }
                             }
 

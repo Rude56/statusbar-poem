@@ -9,7 +9,8 @@ import java.util.List;
 
 /**
  * 逐图标裁剪：诗句层在状态栏内容之下，只有被勾选的图标 View 在绘制时
- * 让开诗句所在段。胶囊（pill）永不是目标，它的不透明底板自然盖住诗句。
+ * 让开诗句所在段。岛/胶囊默认不勾选（诗句绕行走隧道洞）；用户勾选后即成为
+ * 裁剪目标，诗句直接在其上挖洞——这是预期行为，不是 bug。
  */
 final class SelectiveClip {
     private static final int MAX_SEGMENTS = HolePuncher.segmentCapacity();
@@ -101,7 +102,7 @@ final class SelectiveClip {
 
     static boolean isTarget(View view) {
         if (view == null || targetSet.isEmpty()) return false;
-        // 绘制热路径：IdentityHashMap 是 O(1)，不再线性扫弱引用列表。
+        // 绘制热路径：WeakHashMap 查找是 O(1)，键即实例，目标被回收后条目自动消失。
         return targetSet.containsKey(view);
     }
 

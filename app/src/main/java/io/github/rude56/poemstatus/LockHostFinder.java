@@ -19,12 +19,9 @@ final class LockHostFinder {
     }
 
     /**
-     * 锁屏挖洞根使用整条 KeyguardStatusBarView。status_bar_container 可能只包住右侧图标，
-     * 不包含左侧运营商文字。
-     *
-     * <p>关键约束：挖洞根必须是诗句层的<b>兄弟子树</b>，不能是它的祖先。
-     * 若用 SceneWindowRootView 本身，clipOutRect 会把诗句一起裁掉，
-     * 只能靠「抑制自己 + 根上补画」，同一帧画两遍 → 残影与卡顿。
+     * 挖洞根必须是诗句层的兄弟子树，不能是祖先：clipOutRect 会把诗句一起裁掉，
+     * 「抑制自己 + 根上补画」的补丁等于同帧画两遍（残影、卡顿）。
+     * 锁屏根用整条 KeyguardStatusBarView，status_bar_container 可能只包右侧图标。
      */
     View lockOccludeRoot(View lock) {
         if (lock == null) {
@@ -42,19 +39,7 @@ final class LockHostFinder {
         return statusBar;
     }
 
-    /**
-     * 锁屏顶栏图标所在的整条 View。
-     *
-     * <p>类名在不同 ROM 上不一样，按「可靠度递减」多路尝试：
-     * <ol>
-     *   <li>KeyguardStatusBarView（AOSP 13+ 与多数 ROM）</li>
-     *   <li>类名里含 KeyguardStatusBar / KeyguardStatus 的任意 View</li>
-     *   <li>ViewFactoryHolder（Compose 化的锁屏顶栏，部分 ROM 把图标直接放这里）</li>
-     *   <li>资源 id status_bar_container / keyguard_status_bar，且尺寸是整条</li>
-     *   <li>按尺寸在锁屏根里找「整条、顶部对齐」的候选</li>
-     * </ol>
-     * 全部要求 attached 且尺寸合理，避免拿到已销毁的旧实例。
-     */
+    /** 锁屏顶栏整条 View：按可靠度递减多路尝试，全部要求 attached 且尺寸合理。 */
     private View findKeyguardStatusBar(View root) {
         // 1. 精确类名
         View v = ViewTree.findBySimpleName(root, "KeyguardStatusBarView", 0);

@@ -27,6 +27,16 @@ public final class ConfigStore {
         prefs(ctx).edit().putString(ICON_CATALOG, json).apply();
     }
 
+    /** 读→合并→保存在同一锁内：Provider（Binder 线程）与设置页（主线程）各自读改写会互相覆盖丢条目。 */
+    public static synchronized String mergeIconCatalog(Context ctx, List<String> keys) {
+        String current = readIconCatalog(ctx);
+        String merged = IconOcclusion.mergeCatalog(current, keys);
+        if (!merged.equals(current)) {
+            saveIconCatalog(ctx, merged);
+        }
+        return merged;
+    }
+
     public static PoemConfig load(Context ctx) {
         return load(prefs(ctx));
     }

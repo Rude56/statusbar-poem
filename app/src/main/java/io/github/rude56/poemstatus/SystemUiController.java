@@ -52,16 +52,18 @@ final class SystemUiController {
     private long nextIconScanAt;
     private boolean lastIconScanLocked;
     private WeakReference<View> iconLayoutWatch = new WeakReference<>(null);
+    /** 布局事件触发的重扫最小间隔：解锁动画等布局风暴期间最多每 300ms 扫一次。 */
+    private static final long ICON_LAYOUT_DEBOUNCE_MS = 300L;
     private final View.OnLayoutChangeListener iconLayoutListener =
             (v, l, t, r, b, ol, ot, or, ob) -> {
-                // 网速文字、通知图标增删、解锁动画都会改布局；布局一变立刻重扫目标。
-                nextIconScanAt = 0;
+                // 布局风暴（解锁动画等）会高频触发；只把可扫时刻提前到最多 300ms 后，
+                // 到期 tick 由 refreshIconInventory 的节流分支补排，不依赖心跳。
+                long earliest = SystemClock.uptimeMillis() + ICON_LAYOUT_DEBOUNCE_MS;
+                if (nextIconScanAt > earliest) nextIconScanAt = earliest;
                 markDirty();
             };
     private WeakReference<View> statusRef = new WeakReference<>(null);
     private WeakReference<View> lockRef = new WeakReference<>(null);
-    /** Set only after the ROM's native AxDynamicBar manager has actually started. */
-    private volatile boolean axDynamicBarStarted;
     private Context context;
     private ForegroundTracker foreground;
     private PoemConfig config = new PoemConfig();
@@ -186,6 +188,17 @@ final class SystemUiController {
         }
     };
 
+    /** 保存引用以便 onWindowsExhausted 统一注销；匿名对象无法注销。 */
+    private final ContentObserver configObserver = new ContentObserver(handler) {
+        @Override
+        public void onChange(boolean selfChange) {
+            if (windowsExhausted) return;
+            configDirty = true;
+            configFetchFailures = 0;
+            markDirty();
+        }
+    };
+
     private SystemUiController(ModuleMain module) {
         this.module = module;
         Log.attachDelivery(new LogDelivery(new LogDelivery.Timer() {
@@ -251,7 +264,6 @@ final class SystemUiController {
                 Object result = chain.proceed();
                 try {
                     dynamicBarRef = new WeakReference<>(chain.getThisObject());
-                    axDynamicBarStarted = true;
                     handler.post(this::markDirty);
                     Log.diag("PILL-STATE hook=on");
                 } catch (Throwable ignored) {
@@ -284,8 +296,26 @@ final class SystemUiController {
         handler.removeCallbacks(pillSampleRunnable);
         engine.stop("view-unavailable");
         if (foreground != null) foreground.updateState(false, false, false);
+        unregisterConfigListeners();
         android.util.Log.w(FeatureAudit.TAG, "未找到可监听的状态栏窗口，保留原生状态栏");
         handler.post(() -> playbackStatus.windowUnavailable(FullscreenWatcher.context()));
+    }
+
+    /** 模块已判定不可用：接收器/回调/观察者全部注销，不再触发无用的 markDirty。 */
+    private void unregisterConfigListeners() {
+        if (context == null) return;
+        try {
+            context.unregisterReceiver(screenReceiver);
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            context.unregisterComponentCallbacks(configCallbacks);
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            context.getContentResolver().unregisterContentObserver(configObserver);
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private void hookLockWindow(ClassLoader cl) {
@@ -312,7 +342,8 @@ final class SystemUiController {
                     }
                 });
                 Log.diag("POEM lock hook=" + name);
-                return;
+                // 三个候选都挂：类存在但该 ROM 实际不用第一个时，
+                // 后 attach 的实例会覆盖 lockRef，锁屏挂载仍能找到宿主。
             } catch (Throwable t) {
                 Log.w("POEM lock hook failed: " + t.getClass().getSimpleName());
             }
@@ -339,10 +370,6 @@ final class SystemUiController {
         private final LockHostFinder lockHost = new LockHostFinder(
             () -> statusRef.get(), () -> lockRef.get(), () -> runtime.overlayView());
 
-    private View overlayRef() {
-        return runtime.overlayView();
-    }
-
     private View lockOccludeRoot(View lock) {
         return lockHost.lockOccludeRoot(lock);
     }
@@ -356,6 +383,10 @@ final class SystemUiController {
         hookContentRootDraw(cl);
         hookBatteryBinder(cl);
         ComposeBatteryClip composeBattery = ComposeBatteryClip.install(module, cl);
+        if (composeBattery == null) {
+            // 反射链对 Compose 版本敏感；失败要让排障能看到，而不是静默降级。
+            Log.diag("POEM compose battery clip unavailable");
+        }
         iconScanner.setComposeBattery(composeBattery);
         SelectiveClip.setComposeBatteryAdapter(composeBattery);
         try {
@@ -412,8 +443,9 @@ final class SystemUiController {
                 }
                 return result;
             });
-        } catch (Throwable ignored) {
-            // Older ROMs use a battery View; a shared Compose host is never clipped.
+        } catch (Throwable t) {
+            // 旧 ROM 用普通 View 电池走不到这里；留一条诊断区分「没有 Compose 电池」和「签名变了」。
+            Log.diag("POEM battery binder hook unavailable: " + t.getClass().getSimpleName());
         }
     }
 
@@ -445,14 +477,9 @@ final class SystemUiController {
         while (c != null && c != Object.class) {
             if (hasOwnDispatchDraw(c)) {
                 if (isBaseFrameworkClass(c)) {
-                    // 挖洞根本身是框架基类（例如裸 FrameLayout），自己没重写 dispatchDraw，
-                    // 只能拦到 ViewGroup.dispatchDraw —— 那是全进程所有 ViewGroup 的基类入口。
-                    //
-                    // 这里**仍然挂**（不挂就完全挖不了洞），因为：
-                    // 1. 拦截体第一件事就是 HolePuncher.isRootFast(self) 实例判断，无关实例立即放行；
-                    // 2. 实测该机型就是这条路径，改动它等于让「解锁后遮住图标」直接失效。
-                    //
-                    // 告警只在「首次挂上该类」时打一次，否则每次 bindRoot 都会刷屏。
+                    // 挖洞根本身是框架基类时，只能拦到全进程共用的 ViewGroup.dispatchDraw——
+                    // 不挂就挖不了洞。无关实例由拦截体首行的实例判断立即放行；
+                    // 实测该机型就是这条路径。告警只在首次挂上该类时打一次。
                     if (!hookedClasses.contains(c)) {
                         Log.w("POEM hole hook 打在全进程基类 " + c.getName()
                                 + "（挖洞根=" + v.getClass().getSimpleName()
@@ -524,13 +551,7 @@ final class SystemUiController {
         }
     }
 
-    /**
-     * 给「绘制入口」挂 clipOutRect。
-     *
-     * <p>不论是 dispatchDraw 还是 draw，拦截方式一致：进入前按诗句位置挖洞，
-     * 退出前恢复。只对 {@link HolePuncher#isRootFast} 认定的那个实例生效，
-     * 所以即使挂的是共用类，非挖洞根实例只是多一次引用比较。
-     */
+    /** 给绘制入口挂 clipOutRect：进入前挖洞、退出前恢复，只对挖洞根/裁剪目标实例生效。 */
     private boolean hookDrawMethod(Class<?> owner, java.lang.reflect.Method method, String what) {
         try {
             module.hook(method).intercept(chain -> {
@@ -639,15 +660,7 @@ final class SystemUiController {
     private void registerConfigObserver() {
         try {
             Uri uri = Uri.parse("content://" + FeatureAudit.PROVIDER_AUTHORITY + "/config");
-            context.getContentResolver().registerContentObserver(uri, true,
-                    new ContentObserver(handler) {
-                        @Override
-                        public void onChange(boolean selfChange) {
-                            configDirty = true;
-                            configFetchFailures = 0;
-                            markDirty();
-                        }
-                    });
+            context.getContentResolver().registerContentObserver(uri, true, configObserver);
             configObserverFailed = false;
         } catch (RuntimeException t) {
             Log.diag("CONF push=off fallback=poll");
@@ -729,7 +742,13 @@ final class SystemUiController {
         }
         enabledPoems = snapshot.enabledPoems();
         config = parsed;
-        iconChoices = IconOcclusion.read(parsed.iconOcclusion);
+        org.json.JSONObject choices = IconOcclusion.tryRead(parsed.iconOcclusion);
+        if (choices != null) {
+            iconChoices = choices;
+        } else {
+            // 损坏的图标选择集回默认会让状态图标重新被诗句盖住；保留上次有效值并留痕。
+            Log.w("POEM icon choices invalid; keeping previous selection");
+        }
         engine.configure(parsed, enabledPoems);
         runtime.updateMotion(parsed.speedPx, parsed.bobEnabled);
         configReady = true;
@@ -807,6 +826,7 @@ final class SystemUiController {
             }
             // 监听只负责触发重算：locked 的值由 ScreenState.refreshLocked 从系统读取。
             km.addKeyguardLockedStateListener(context.getMainExecutor(), locked -> {
+                if (windowsExhausted) return;
                 refreshLockscreenState();
                 Log.diag("POEM keyguard resolve locked=" + locked);
                 markDirty();
@@ -943,14 +963,10 @@ final class SystemUiController {
 
     private String pauseReason() {
         boolean lockedNow = screen.locked();
-        // 全屏 = 状态栏被系统藏起来 = 没有地方放诗句。
-        //
-        // 判据用 SystemUI 自己窗口的 getCurrentWindowMetrics().getWindowInsets()，
-        // 实测三阶段全部跟随（桌面 true / 全屏 false / 下滑唤出立刻 true）。
-        // 绝不能用 StatusBarWindowView.getRootWindowInsets() —— 它是 insets 提供方，
-        // 读到的恒为 0 且一旦 false 就永不更新，会把诗句永久卡死。
-        //
-        // 锁屏不适用此判据，由上面的 lockscreenPause 单独控制。
+        // 全屏 = 状态栏被藏 = 没地方放诗。判据用 SystemUI 自己窗口的
+        // getCurrentWindowMetrics()（实测桌面/全屏/唤出全程跟随）；绝不能用
+        // StatusBarWindowView 的 getRootWindowInsets()——它是 insets 提供方，
+        // 读到恒 0 且一旦 false 不再更新，会把诗句永久卡死。锁屏不适用此判据。
         if (!lockedNow) {
             Boolean fullscreen = FullscreenWatcher.statusBarHidden();
             if (playbackTrace != null) playbackTrace.statusBarHidden(fullscreen);
@@ -967,12 +983,19 @@ final class SystemUiController {
         }
         return null;
     }
-    /**
-     * 只信 {@code isInteractive()}。
-     *
-     * <p>早先这里用「显示器不是 OFF」和「状态栏窗口可见」把它翻回 true，
-     * 结果 AOD/锁屏时状态栏照样有窗口，熄屏期间还在跑动画。
-     */
+
+    /** 扫描前的暂停把关：与 pauseReason 同源（另含禁用/熄屏/锁屏暂停），无 trace 副作用。 */
+    private boolean iconScanPaused(boolean lockedNow) {
+        if (screen.primaryPauseReason(config.enabled, config.lockscreenPause) != null) return true;
+        if (!lockedNow) {
+            Boolean fullscreen = FullscreenWatcher.statusBarHidden();
+            if (fullscreen != null && fullscreen) return true;
+        }
+        if (screen.landscape() && config.landscapePause) return true;
+        return config.isWhitelisted(foregroundPackage());
+    }
+
+    /** 只信 isInteractive()：按窗口可见性翻回 true 曾让熄屏期间继续跑动画。 */
     private void refreshScreenInteractive() {
         if (screen.refreshInteractive()) {
             syncForegroundPolling();
@@ -1015,7 +1038,10 @@ final class SystemUiController {
             nextIconScanAt = 0;
             SelectiveClip.clear();
         }
-        if (!screen.interactive() || (lockedNow && config.lockscreenPause)) {
+        if (iconScanPaused(lockedNow)) {
+            // 暂停态不扫描不上报；顺带清残留裁剪，恢复播放后由本 tick 重扫接管。
+            SelectiveClip.clear();
+            runtime.setIconTunnels(List.of());
             iconScan = null;
             nextIconScanAt = 0;
             return;
@@ -1030,7 +1056,11 @@ final class SystemUiController {
             return;
         }
         long now = SystemClock.uptimeMillis();
-        if (now < nextIconScanAt) return;
+        if (now < nextIconScanAt) {
+            // 补排到期 tick：被防抖推迟的扫描不能依赖下一次心跳。
+            scheduleTick(nextIconScanAt - now);
+            return;
+        }
         nextIconScanAt = now + 1_500L;
         watchIconLayout(root);
         try {
@@ -1059,14 +1089,21 @@ final class SystemUiController {
     }
 
     private void watchIconLayout(View root) {
-        View previous = iconLayoutWatch.get();
-        if (previous == root) return;
-        if (previous != null) previous.removeOnLayoutChangeListener(iconLayoutListener);
+        if (iconLayoutWatch.get() == root) return;
+        unwatchIconLayout();
         iconLayoutWatch = new WeakReference<>(root);
         root.addOnLayoutChangeListener(iconLayoutListener);
     }
 
+    /** 摘掉图标布局监听；换根与所有清理路径（窗口解绑/耗尽/清扫描）都要走这里。 */
+    private void unwatchIconLayout() {
+        View previous = iconLayoutWatch.get();
+        if (previous != null) previous.removeOnLayoutChangeListener(iconLayoutListener);
+        iconLayoutWatch.clear();
+    }
+
     private void clearIconScan() {
+        unwatchIconLayout();
         iconScan = null;
         nextIconScanAt = 0;
         lastIconInventory = null;
@@ -1101,7 +1138,7 @@ final class SystemUiController {
             }
         }
         SelectiveClip.setTargets(selected);
-        SelectiveClip.selectComposeBattery(IconOcclusion.selected(iconChoices, "battery")
+        SelectiveClip.selectComposeBattery(IconOcclusion.selected(iconChoices, IconOcclusion.BATTERY)
                 ? iconScan.composeBattery() : null);
         runtime.setIconTunnels(iconTunnels);
     }

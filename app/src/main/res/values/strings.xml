@@ -234,8 +234,9 @@
     <string name="color_sakura">樱粉</string>
 
     <string name="icon_occlusion_title">图标遮挡</string>
+    <string name="icon_occlusion_hint">开关打开 = 诗句从该图标位置盖过（图标处挖洞）；关闭 = 诗句绕行。状态图标和通知默认打开。</string>
     <string name="icon_occlusion_waiting">正在读取系统界面状态栏；锁屏、解锁后都会自动识别。</string>
-    <string name="icon_occlusion_empty">当前状态栏未扫描到可识别的图标。</string>
+    <string name="icon_occlusion_empty">尚未扫描到固定列表以外的图标。</string>
     <string name="icon_occlusion_clock">时间</string>
     <string name="icon_occlusion_battery">电量</string>
     <string name="icon_occlusion_island">灵动岛</string>

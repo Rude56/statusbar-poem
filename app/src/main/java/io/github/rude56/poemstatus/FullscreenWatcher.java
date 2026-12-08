@@ -63,11 +63,7 @@ final class FullscreenWatcher {
         return null;
     }
 
-    /**
-     * 状态栏是否被隐藏（即处于全屏）。
-     *
-     * @return null 表示暂时读不到
-     */
+    /** 状态栏是否被隐藏（全屏）；null = 暂时读不到。 */
     static Boolean statusBarHidden() {
         Context ctx = context();
         if (ctx == null) {

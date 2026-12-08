@@ -59,8 +59,8 @@ public final class ConfigProvider extends ContentProvider {
                 Context ctx = getContext();
                 if (cleaned != null && ctx != null) {
                     // 扫描到的类型立即并入持久目录，这样图标消失后设置页仍然保留选项。
-                    ConfigStore.saveIconCatalog(ctx,
-                            IconOcclusion.mergeCatalog(ConfigStore.readIconCatalog(ctx), cleaned));
+                    // 走 ConfigStore 的原子合并入口，与设置页的合并不会互相覆盖。
+                    ConfigStore.mergeIconCatalog(ctx, cleaned);
                 }
                 PLAYBACK.updateIcons(session, cleaned);
             }

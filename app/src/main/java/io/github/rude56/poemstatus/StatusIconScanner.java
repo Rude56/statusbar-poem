@@ -16,6 +16,7 @@ import java.util.function.Predicate;
 /** Scans the currently bound status-bar window: the unlocked status bar, or the keyguard status bar while locked. */
 final class StatusIconScanner {
     private static final int MAX_VIEWS = 384;
+    // 扫描只在主线程跑（tickInner → iconScanner.scan）；这两个缓存若将来移到后台线程需换并发容器。
     private final Map<Class<?>, Method> slotMethods = new HashMap<>();
     private final WeakHashMap<View, Boolean> boundBatteries = new WeakHashMap<>();
     private ComposeBatteryClip composeBattery;
@@ -33,8 +34,8 @@ final class StatusIconScanner {
         var seen = new java.util.HashSet<String>();
         visit(root, 0, null, null, new int[]{MAX_VIEWS}, installDrawHook, keys, targets, batteries, seen);
         Object battery = batteries.size() == 1 ? batteries.get(0) : null;
-        if (battery != null) addKey(seen, keys, "battery");
-        else if (!batteries.isEmpty()) addKey(seen, keys, IconOcclusion.unsupported("battery"));
+        if (battery != null) addKey(seen, keys, IconOcclusion.BATTERY);
+        else if (!batteries.isEmpty()) addKey(seen, keys, IconOcclusion.unsupported(IconOcclusion.BATTERY));
         return new Scan(IconOcclusion.cleanInventory(keys), targets, battery);
     }
 
@@ -49,11 +50,12 @@ final class StatusIconScanner {
         if (type.startsWith(PoemRuntime.class.getName()) || id.equals("heads_up_status_bar_view")) return;
         if (type.contains("AxDynamicBar") || type.contains("DynamicIsland")) {
             // 灵动岛/胶囊本身作为一个整体条目；不再深入它的 Compose 子树。
-            if (!hasTarget(targets, "island")) {
+            if (!hasTarget(targets, IconOcclusion.ISLAND)) {
                 boolean eligible = targets.size() < IconOcclusion.MAX_ICONS
                         && ownsDispatchDraw(view.getClass()) && hook.test(view);
-                addKey(seen, keys, eligible ? "island" : IconOcclusion.unsupported("island"));
-                if (eligible) targets.add(new Target("island", view));
+                addKey(seen, keys, eligible ? IconOcclusion.ISLAND
+                        : IconOcclusion.unsupported(IconOcclusion.ISLAND));
+                if (eligible) targets.add(new Target(IconOcclusion.ISLAND, view));
             }
             return;
         }
@@ -63,17 +65,17 @@ final class StatusIconScanner {
                 || type.endsWith("StatusIconContainer")) group = "status:";
 
         String key = null;
-        if (view instanceof TextView && (id.equals("clock") || type.endsWith(".Clock"))) {
-            key = "clock";
+        if (view instanceof TextView && (id.equals(IconOcclusion.CLOCK) || type.endsWith(".Clock"))) {
+            key = IconOcclusion.CLOCK;
         } else if (type.endsWith("BatteryMeterView")) {
-            key = "battery";
+            key = IconOcclusion.BATTERY;
         } else if (type.endsWith("LyricTextView") || id.equals("lyric_text")
                 || id.startsWith("lyric")) {
             // 系统状态栏歌词：和灵动岛一样按整体识别，不深入子树。
-            key = "lyric";
+            key = IconOcclusion.LYRIC;
         } else if (type.equals("androidx.compose.ui.platform.ComposeView")) {
             String host = composeHostKey(view);
-            if (host == null && boundBatteries.containsKey(view)) host = "battery";
+            if (host == null && boundBatteries.containsKey(view)) host = IconOcclusion.BATTERY;
             if (host != null) composeKey = host;
         } else if (type.equals("androidx.compose.ui.platform.AndroidComposeView")) {
             if (composeKey != null) {
@@ -92,7 +94,8 @@ final class StatusIconScanner {
             } else {
                 String slot = slot(view);
                 if (slot != null) {
-                    key = slot.equals("battery") ? "battery" : "status:" + slot;
+                    key = slot.equals(IconOcclusion.BATTERY)
+                            ? IconOcclusion.BATTERY : "status:" + slot;
                 } else if (group != null && view instanceof ImageView && !id.isEmpty()) {
                     key = group + id;
                 } else if (group != null && view instanceof ImageView) {
@@ -124,11 +127,11 @@ final class StatusIconScanner {
         if (!(view.getParent() instanceof ViewGroup parent)) return null;
         String parentId = resourceName(parent);
         if ("system_icons".equals(parentId) && hasStatusIconSibling(parent)) {
-            return "battery";
+            return IconOcclusion.BATTERY;
         }
         if ("status_bar_start_side_except_heads_up".equals(parentId)
                 || "status_bar_start_side_content".equals(parentId)) {
-            return "island";
+            return IconOcclusion.ISLAND;
         }
         return null;
     }

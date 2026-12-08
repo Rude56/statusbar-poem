@@ -100,8 +100,8 @@ final class PoemRuntime {
     boolean setStatusContainer(View host) {
         if (!hostChanged(host)) return true;
         if (overlay != null && !detachOverlayView(overlay)) return false;
-        SelectiveClip.clear();
-        selectiveClipEnabled = false;
+        // 统一走 setter 复位（清 SelectiveClip、按新模式抬层/解绑），不绕过状态机直接改字段。
+        setSelectiveClipEnabled(false);
         HolePuncher.bindRoot(null);
         statusContainer = host;
         if (overlay != null) overlay.layout.hostChanged();
@@ -124,59 +124,61 @@ final class PoemRuntime {
         skippedFrames = 0;
         totalFrameCostNs = 0;
     }
-    void setHoleConfig(List<HoleRects.Hole> holes) {
-        userTunnels.clear();
-        if (holes != null) {
-            for (HoleRects.Hole h : holes) {
-
-                if (h != null && h.valid() && h.enabled
-                        && userTunnels.size() < HoleRects.MAX_HOLES) {
-                    userTunnels.add(h);
-                }
+    /** 过滤入参：仅保留有效且启用的洞，不超过管线上限。 */
+    private static void collectValidHoles(List<HoleRects.Hole> src, List<HoleRects.Hole> dst) {
+        if (src == null) return;
+        for (HoleRects.Hole h : src) {
+            if (h != null && h.valid() && h.enabled
+                    && dst.size() < HoleRects.MAX_HOLES) {
+                dst.add(h);
             }
         }
+    }
+
+    void setHoleConfig(List<HoleRects.Hole> holes) {
+        userTunnels.clear();
+        collectValidHoles(holes, userTunnels);
         rebuildHoles();
     }
 
     /** 未勾选图标的动态隧道洞；与用户洞合并后走同一条挖洞管线。 */
     void setIconTunnels(List<HoleRects.Hole> iconHoles) {
+        // 每 tick 都会调到这里；内容没变时不再触发 rebuildHoles/publishPosition。
+        if (sameHoles(iconTunnelCache, iconHoles)) return;
         iconTunnelCache.clear();
-        if (iconHoles != null) {
-            for (HoleRects.Hole h : iconHoles) {
-                if (h != null && h.valid() && h.enabled
-                        && iconTunnelCache.size() < HoleRects.MAX_HOLES) {
-                    iconTunnelCache.add(h);
-                }
-            }
-        }
+        collectValidHoles(iconHoles, iconTunnelCache);
         rebuildHoles();
+    }
+
+    /** Hole 不重写 equals；逐字段比对（坐标、模式、槽位、开关）。 */
+    private static boolean sameHoles(List<HoleRects.Hole> current, List<HoleRects.Hole> next) {
+        int n = next == null ? 0 : next.size();
+        if (current.size() != n) return false;
+        for (int i = 0; i < n; i++) {
+            HoleRects.Hole a = current.get(i);
+            HoleRects.Hole b = next.get(i);
+            if (a == b) continue;
+            if (a == null || b == null) return false;
+            if (a.left != b.left || a.right != b.right || a.mode != b.mode
+                    || a.slot != b.slot || a.enabled != b.enabled) return false;
+        }
+        return true;
     }
 
     private final ArrayList<HoleRects.Hole> userTunnels = new ArrayList<>(HoleRects.MAX_HOLES);
     private final ArrayList<HoleRects.Hole> iconTunnelCache = new ArrayList<>(HoleRects.MAX_HOLES);
 
-    /** 用户洞 + 图标洞合并成最终管线输入；都为空时清空并刷新一次。 */
+    /** 用户洞 + 图标洞合并成最终管线输入；都为空时等效清空并刷新一次。 */
     private void rebuildHoles() {
-        int userCount = userTunnels.size();
-        int iconCount = iconTunnelCache.size();
         configHoles.clear();
-        if (userCount == 0 && iconCount == 0) {
-            HolePuncher.setHoles(configHoles);
-            pushHolesToOverlay();
-            if (isRunning()) {
-                overlay.layout.updateHoles(configHoles);
-                overlay.publishPosition(overlay.currentLeft);
-            }
-            return;
-        }
-        for (int i = 0; i < userCount && configHoles.size() < HoleRects.MAX_HOLES; i++) {
+        for (int i = 0; i < userTunnels.size() && configHoles.size() < HoleRects.MAX_HOLES; i++) {
             configHoles.add(userTunnels.get(i));
         }
-        for (int i = 0; i < iconCount && configHoles.size() < HoleRects.MAX_HOLES; i++) {
+        for (int i = 0; i < iconTunnelCache.size() && configHoles.size() < HoleRects.MAX_HOLES; i++) {
             HoleRects.Hole icon = iconTunnelCache.get(i);
             boolean covered = false;
-            for (int j = 0; j < userCount; j++) {
-                if (covers(userTunnels.get(j), icon)) {
+            for (HoleRects.Hole user : userTunnels) {
+                if (covers(user, icon)) {
                     covered = true;
                     break;
                 }
@@ -303,6 +305,9 @@ final class PoemRuntime {
         if (statusContainer == null || text == null || text.isEmpty()) return false;
         listener = l;
         if (!ensureOverlayAttached()) return false;
+        // 若上一首仍在跑，postFrame 会因 running 直接返回而沿用旧 startNs，
+        // 新诗首帧进度错乱甚至立即判完成；先停帧保证从头计时。
+        overlay.stopFrame();
         overlay.begin(text, speedPx, bob, statusWidth(), statusHeight(), suspended);
         if (!selectiveClipEnabled) {
             bindOcclusionRoot();
@@ -603,7 +608,16 @@ final class PoemRuntime {
             updated.height = h;
             updated.x = locTmp[0];
             updated.y = locTmp[1];
-            ownWindowManager.updateViewLayout(this, updated);
+            try {
+                ownWindowManager.updateViewLayout(this, updated);
+            } catch (RuntimeException e) {
+                // View 未附着或 WM 已失效时这里会抛 IllegalArgumentException；
+                // 不能让它冲出 start()/requestGeometryLayout()，交回调用方按失败重试。
+                Log.w("POEM wm updateViewLayout failed: " + e.getClass().getSimpleName());
+                geometryReady = false;
+                requestLayout();
+                return true;
+            }
             geometryReady = false;
             requestLayout();
             return true;

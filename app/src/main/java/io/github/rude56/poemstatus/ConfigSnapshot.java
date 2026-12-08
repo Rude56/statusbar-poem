@@ -40,7 +40,13 @@ record ConfigSnapshot(PoemConfig config, List<PoemItem> enabledPoems, byte[] dig
             throw new JSONException("Invalid poem library field");
         }
         o.getString(ConfigKeys.HOLES_JSON);
-        if (o.has(ConfigKeys.ICON_OCCLUSION)) o.getString(ConfigKeys.ICON_OCCLUSION);
+        // 非字符串（对象/数组/数字）在快照层直接拒绝：org.json 的 getString 对非字符串
+        // 的行为随实现不同（Android 容忍、JSON-java 抛错），显式 instanceof 保证两端一致，
+        // 整包被拒后 SystemUI 保留上一次有效配置。
+        if (o.has(ConfigKeys.ICON_OCCLUSION)
+                && !(o.get(ConfigKeys.ICON_OCCLUSION) instanceof String)) {
+            throw new JSONException("Invalid icon occlusion field");
+        }
         o.getLong(ConfigKeys.CONFIG_REVISION);
         o.getBoolean(ConfigKeys.DEBUG_LOG);
         PoemConfig config = ConfigCodec.decodeObject(o);

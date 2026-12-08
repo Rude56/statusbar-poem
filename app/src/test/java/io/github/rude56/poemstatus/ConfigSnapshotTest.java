@@ -192,6 +192,26 @@ public class ConfigSnapshotTest {
         assertTrue(ConfigSnapshot.read(bytes(packet), good.digest()).snapshot().enabledPoems().isEmpty());
     }
 
+    /** 非字符串的 iconOcclusion 必须在快照层显式拒绝（两套 org.json 对 getString 行为不一致，instanceof 两端一致）。 */
+    @Test
+    public void nonStringIconOcclusionIsRejectedAtTheSnapshotLayer() throws Exception {
+        PoemConfig cfg = new PoemConfig();
+        cfg.poemsSeeded = true;
+        cfg.poemsJson = "[]";
+        cfg.iconOcclusion = IconOcclusion.withChoice("", "status:wifi", false);
+        var packet = new org.json.JSONObject(ConfigCodec.encode(cfg));
+        var good = ConfigSnapshot.read(bytes(packet), null).snapshot();
+        assertEquals(cfg.iconOcclusion, good.config().iconOcclusion);
+        for (Object invalid : List.of(new org.json.JSONObject("{\"a\":1}"),
+                new org.json.JSONArray(), 3, true, org.json.JSONObject.NULL)) {
+            packet.put(ConfigKeys.ICON_OCCLUSION, invalid);
+            assertThrows(org.json.JSONException.class,
+                    () -> ConfigSnapshot.read(bytes(packet), good.digest()));
+        }
+        packet.put(ConfigKeys.ICON_OCCLUSION, "");
+        assertEquals("", ConfigSnapshot.read(bytes(packet), good.digest()).snapshot().config().iconOcclusion);
+    }
+
     private static ByteArrayInputStream bytes(org.json.JSONObject packet) {
         return new ByteArrayInputStream(packet.toString().getBytes(StandardCharsets.UTF_8));
     }

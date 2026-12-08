@@ -184,6 +184,8 @@ final class HolePuncher {
         segCount = 0;
         dirtyL = 0;
         dirtyR = 0;
+        // 裁剪已随清除失效；不复位会让 hasAppliedClip() 的诊断误报「已裁剪」。
+        appliedClip = false;
         if (hadClip && root != null) {
             root.invalidate();
         }
