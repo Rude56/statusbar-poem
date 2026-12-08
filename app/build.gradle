@@ -15,7 +15,7 @@ android {
         // versionName 是给人看的发布日期；versionCode 是给系统比大小的序号，每发一版 +1。
         // tag 为 <versionCode>-<versionName>，如 3-2026.11.27。
         versionCode 3
-        versionName "2026.11.27"
+        versionName "2026.12.08"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 

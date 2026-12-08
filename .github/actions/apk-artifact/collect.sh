@@ -16,10 +16,13 @@ code_re=" versionCode='([0-9]+)'"
 [[ "$package" =~ $code_re ]] || { echo 'Invalid APK version code' >&2; exit 1; }; code=${BASH_REMATCH[1]}
 sha=${GITHUB_SHA:-unknown}
 sha=${sha:0:7}
-name="statusbar-poem-$version-${GITHUB_REF_NAME:-local}-$sha$suffix"
+# 分支名可能带斜杠（feature/xxx），会破坏产物路径；统一压成连字符。
+ref=${GITHUB_REF_NAME:-local}
+ref=${ref//\//-}
+name="statusbar-poem-$version-$ref-$sha$suffix"
 path="out/$name.apk"
 mkdir -p out
 cp -- "$src" "$path"
 hash=$(sha256sum "$path"); hash=${hash%% *}
 printf 'name=%s\npath=%s\n' "$name" "$path" >> "$GITHUB_OUTPUT"
-printf '`%s.apk` · versionCode `%s` · %s@%s · SHA-256 `%s`\n' "$name" "$code" "${GITHUB_REF_NAME:-local}" "$sha" "$hash" >> "$GITHUB_STEP_SUMMARY"
+printf '`%s.apk` · versionCode `%s` · %s@%s · SHA-256 `%s`\n' "$name" "$code" "$ref" "$sha" "$hash" >> "$GITHUB_STEP_SUMMARY"
