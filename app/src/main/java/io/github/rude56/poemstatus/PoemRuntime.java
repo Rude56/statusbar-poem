@@ -32,7 +32,13 @@ final class PoemRuntime {
 
     private static final int MAX_MEASURE_CACHE = 64;
 
-    static final float BOB_AMPLITUDE_PX = 1.5f;
+    /** 浮动振幅按 dp 定义：裸像素在高密度屏上不可见、低密度屏上过大。 */
+    static final float BOB_AMPLITUDE_DP = 2.5f;
+
+    /** 实际振幅（px）：随宿主密度换算。 */
+    private float bobAmplitudePx() {
+        return BOB_AMPLITUDE_DP * statusContainer.getResources().getDisplayMetrics().density;
+    }
 
     static final float MIN_DRAW_DELTA_PX = FramePacer.MIN_DRAW_DELTA_PX;
 
@@ -235,7 +241,7 @@ final class PoemRuntime {
         o.speed = speedPx;
         o.frameIntervalNs = FramePacer.intervalNsForSpeed(speedPx);
         if (bob && !o.bobEnabled) {
-            o.bobOffsetPx = (-1f + 2f * bobRandom.nextFloat()) * BOB_AMPLITUDE_PX;
+            o.bobOffsetPx = (-1f + 2f * bobRandom.nextFloat()) * bobAmplitudePx();
         }
         o.bobEnabled = bob;
         o.baseLeft = o.currentLeft;
@@ -650,7 +656,7 @@ final class PoemRuntime {
             frameIntervalNs = FramePacer.intervalNsForSpeed(speed);
             bobEnabled = bob;
             bobOffsetPx = !bob ? 0f : position != null ? position.bobOffsetPx()
-                    : ((-1f + 2f * bobRandom.nextFloat()) * BOB_AMPLITUDE_PX);
+                    : ((-1f + 2f * bobRandom.nextFloat()) * bobAmplitudePx());
             updateGeometry(w, h);
             baseLeft = layout.leftFor(position);
             currentLeft = baseLeft;

@@ -64,13 +64,12 @@ public final class FeatureGuard {
         int n = fails.getOrDefault(id, 0) + 1;
         fails.put(id, n);
 
-        boolean wasDisabled = disabled.contains(id);
-        if (n >= MAX_FAIL && !wasDisabled) {
-            disabled.add(id);
-            report("POEM guard fused id=" + id + " after " + n + " failures");
-        }
         if (n >= MAX_FAIL) {
+            boolean wasDisabled = disabled.contains(id);
             disabled.add(id);
+            if (!wasDisabled) {
+                report("POEM guard fused id=" + id + " after " + n + " failures");
+            }
         }
         return false;
     }
