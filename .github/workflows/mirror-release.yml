@@ -1,0 +1,55 @@
+# 在本仓库发 Release 后，自动把 tag / 标题 / 说明 / APK 镜像到
+# LSPosed 模块仓库，只需发一次版。
+#
+# 去重：发布或编辑都触发；新事件取消旧实例，只有最后一次改动会
+# 在 30 分钟静默窗后同步一次。次日编辑则跳过等待立即同步。
+#
+# 前置（一次性）：fine-grained PAT（仅授权 Xposed-Modules-Repo/io.github.rude56.poemstatus
+# 的 Contents 读写）存为本仓库 secret XREPO_TOKEN。
+on:
+  release:
+    types: [published, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-release-${{ github.event.release.id }}
+  cancel-in-progress: true
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 静默窗
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 睡掉距上次改动的 30 分钟剩余时间；期间再有修改，本实例被取消接棒。
+          age=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --json updatedAt --jq '((now - (.updatedAt | fromdateiso8601)) | floor)')
+          remain=$(( 1800 - age ))
+          [ "$remain" -gt 0 ] && sleep "$remain" || true
+
+      - name: 下载附件
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p assets
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --dir assets --pattern '*.apk' --clobber
+          ls assets/*.apk > /dev/null || { echo 'Release 里没有 .apk 附件' >&2; exit 1; }
+
+      - name: 镜像到模块仓库
+        env:
+          GH_TOKEN: ${{ secrets.XREPO_TOKEN }}
+          TARGET: Xposed-Modules-Repo/io.github.rude56.poemstatus
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          TITLE=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json name --jq .name)
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          # 能执行到这里，本实例必是最后一次改动的独苗；模块仓库 immutable 时
+          # 换附件只能整条删除重建。没有同名时删除失败被 || true 吞掉。
+          gh release delete "$TAG" --repo "$TARGET" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" --repo "$TARGET" \
+            --title "$TITLE" --notes-file notes.md assets/*.apk
