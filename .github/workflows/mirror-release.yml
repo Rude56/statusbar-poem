@@ -9,6 +9,13 @@
 on:
   release:
     types: [published, edited]
+  workflow_dispatch:
+    # 手动补镜像已发布的 Release：填 tag（如 3-2026.12.09），默认最新一条。
+    inputs:
+      tag:
+        description: '要镜像的 Release tag（留空 = 最新已发布的一条）'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -21,12 +28,26 @@ jobs:
   mirror:
     runs-on: ubuntu-latest
     steps:
+      - name: 解析目标 tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # release 事件里 GITHUB_REF_NAME 就是 tag；手动触发时用输入值，留空取最新一条。
+          if [ -n "${{ inputs.tag }}" ]; then
+            echo "TAG=${{ inputs.tag }}" >> "$GITHUB_ENV"
+          elif [ "${{ github.event_name }}" = "release" ]; then
+            echo "TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+          else
+            echo "TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName')" >> "$GITHUB_ENV"
+          fi
+
       - name: 静默窗
+        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # 睡掉距上次改动的 30 分钟剩余时间；期间再有修改，本实例被取消接棒。
-          age=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+          age=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
             --json updatedAt --jq '((now - (.updatedAt | fromdateiso8601)) | floor)')
           remain=$(( 1800 - age ))
           [ "$remain" -gt 0 ] && sleep "$remain" || true
@@ -36,7 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p assets
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
             --dir assets --pattern '*.apk' --clobber
           ls assets/*.apk > /dev/null || { echo 'Release 里没有 .apk 附件' >&2; exit 1; }
 
@@ -45,7 +66,6 @@ jobs:
           GH_TOKEN: ${{ secrets.XREPO_TOKEN }}
           TARGET: Xposed-Modules-Repo/io.github.rude56.poemstatus
         run: |
-          TAG="$GITHUB_REF_NAME"
           TITLE=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json name --jq .name)
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
           # 能执行到这里，本实例必是最后一次改动的独苗；模块仓库 immutable 时
