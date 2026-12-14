@@ -33,12 +33,22 @@ private object CreateLocalReport : ActivityResultContracts.CreateDocument("text/
 private val timestamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT)
 internal data class LogExportAction(val busy: Boolean, val save: () -> Unit)
 
+internal fun reportDrafts(cacheDir: File) = PickerFiles(File(cacheDir, "log-picker-v2"))
+
+// The saved ticket identifies one frozen report, even if an update changed the draft directory.
+internal fun restoreReportDraft(cacheDir: File, id: String): File? {
+    if (!id.startsWith("EXPORT-")) return null
+    val current = try { reportDrafts(cacheDir).file(id) } catch (_: IllegalArgumentException) { return null }
+    if (current.isFile) return current
+    return PickerFiles(File(cacheDir, "log-picker")).file(id).takeIf { it.isFile }
+}
+
 @Composable
 internal fun rememberLogExport(): LogExportAction {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
-    val files = remember(context) { PickerFiles(File(context.cacheDir, "log-picker")) }
+    val files = remember(context) { reportDrafts(context.cacheDir) }
     var preparing by remember { mutableStateOf(false) }
     var ticket by rememberSaveable { mutableStateOf<String?>(null) }
     // null = waiting for picker, empty = cancelled. Never put the report in saved state.
@@ -49,13 +59,14 @@ internal fun rememberLogExport(): LogExportAction {
     LaunchedEffect(ticket, destination) {
         val id = ticket ?: return@LaunchedEffect
         val path = destination ?: return@LaunchedEffect
+        val draft = withContext(Dispatchers.IO) { restoreReportDraft(context.cacheDir, id) }
         if (path.isNotEmpty()) {
-            val ok = writeTextTo(context, Uri.parse(path), files.file(id))
+            val ok = draft != null && writeTextTo(context, Uri.parse(path), draft)
             notify(if (ok) R.string.debug_log_saved else R.string.debug_log_export_failed)
         }
         ticket = null
         destination = null
-        withContext(NonCancellable + Dispatchers.IO) { files.discard(id) }
+        withContext(NonCancellable + Dispatchers.IO) { draft?.delete() }
     }
 
     return LogExportAction(preparing || ticket != null) {

@@ -4,7 +4,7 @@ import android.view.View;
 import android.widget.TextView;
 
 final class ColorSampler {
-    /** 只有系统没推送图标色或明暗外观时，才低频读取当前宿主。 */
+    /** 锁屏或系统未推送有效颜色时，低频读取当前宿主。 */
     private static final long SAMPLE_INTERVAL_MS = 2000L;
     private static final long DIAG_LOG_MS = 300_000L;
     private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -25,21 +25,44 @@ final class ColorSampler {
     void startTracking(View host) {
         stopTracking();
         system.beginDrawing();
-        if (system.hasSignal() || host == null || !host.isAttachedToWindow()) return;
+        if (!system.needsFallback() || host == null || !host.isAttachedToWindow()) return;
         containerRef = host;
         sampleFallback();
     }
 
     private void sampleFallback() {
-        // 锁屏时兜底颜色是唯一的真实信号；桌面上 hasSignal() 为 true 时不需采样。
-        if ((system.hasSignal() && !system.isLockedMode())
-                || containerRef == null || !containerRef.isAttachedToWindow()) {
+        if (containerRef == null || !containerRef.isAttachedToWindow()) {
+            stopTracking();
+            return;
+        }
+        // 锁屏：读取锁屏状态栏视图里的实际时钟/文本颜色（原生已按壁纸适配），
+        // 不信 WindowInsets appearance（部分 ROM 黑壁纸锁屏会误报 light status bars）。
+        if (system.isLockedMode()) {
+            View host = containerRef;
+            int clock = readClockColor(host);
+            if (ColorResolver.isUsableTextColor(clock)) {
+                fallback = new ColorResolver.Result(clock, ColorResolver.Source.CLOCK,
+                        ColorResolver.isLightBackgroundFor(clock));
+            } else {
+                int text = readAnyModuleTextColor(host);
+                if (ColorResolver.isUsableTextColor(text)) {
+                    fallback = new ColorResolver.Result(text, ColorResolver.Source.MODULE_TEXT,
+                            ColorResolver.isLightBackgroundFor(text));
+                } else {
+                    fallback = new ColorResolver.Result(ColorResolver.DEFAULT_LIGHT_TEXT,
+                            ColorResolver.Source.DEFAULT, false);
+                }
+            }
+            handler.postDelayed(fallbackSample, SAMPLE_INTERVAL_MS);
+            return;
+        }
+        if (system.hasSignal()) {
             stopTracking();
             return;
         }
         View host = containerRef;
         fallback = ColorResolver.resolveFallback(
-                () -> system.isLockedMode() ? ColorResolver.ABSENT : readClockColor(host),
+                () -> readClockColor(host),
                 () -> readLightStatusBars(host),
                 () -> readAnyModuleTextColor(host));
         handler.postDelayed(fallbackSample, SAMPLE_INTERVAL_MS);

@@ -9,8 +9,32 @@ import java.util.Map;
 public final class ConfigStore {
     private ConfigStore() {
     }
+    /** 已扫描到的图标类型目录，独立存放，避免因扫描而刷新配置版本。 */
+    private static final String ICON_CATALOG = "iconCatalog";
+
     public static SharedPreferences prefs(Context ctx) {
         return ctx.getSharedPreferences(ConfigKeys.PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    public static String readIconCatalog(Context ctx) {
+        return prefs(ctx).getString(ICON_CATALOG, "");
+    }
+
+    public static void saveIconCatalog(Context ctx, String json) {
+        if (json == null) {
+            return;
+        }
+        prefs(ctx).edit().putString(ICON_CATALOG, json).apply();
+    }
+
+    /** 读→合并→保存在同一锁内：Provider（Binder 线程）与设置页（主线程）各自读改写会互相覆盖丢条目。 */
+    public static synchronized String mergeIconCatalog(Context ctx, List<String> keys) {
+        String current = readIconCatalog(ctx);
+        String merged = IconOcclusion.mergeCatalog(current, keys);
+        if (!merged.equals(current)) {
+            saveIconCatalog(ctx, merged);
+        }
+        return merged;
     }
 
     public static PoemConfig load(Context ctx) {
@@ -39,6 +63,7 @@ public final class ConfigStore {
         c.orderMode = value(saved, ConfigKeys.ORDER_MODE, c.orderMode);
         c.poemsJson = value(saved, ConfigKeys.POEMS_JSON, "");
         c.holesJson = value(saved, ConfigKeys.HOLES_JSON, "");
+        c.iconOcclusion = value(saved, ConfigKeys.ICON_OCCLUSION, "");
         c.configRevision = value(saved, ConfigKeys.CONFIG_REVISION, 0L);
         c.debugSession = value(saved, ConfigKeys.DEBUG_SESSION, "");
         if (!DebugLogStore.isSessionId(c.debugSession)) c.debugSession = "";
@@ -99,6 +124,7 @@ public final class ConfigStore {
         writeValue(editor, keep, ConfigKeys.POEMS_JSON, c.poemsJson);
         editor.putBoolean(ConfigKeys.POEMS_SEEDED, c.poemsSeeded);
         writeValue(editor, keep, ConfigKeys.HOLES_JSON, c.holesJson);
+        writeValue(editor, keep, ConfigKeys.ICON_OCCLUSION, c.iconOcclusion);
         writeValue(editor, keep, ConfigKeys.CONFIG_REVISION, c.configRevision);
         writeValue(editor, keep, ConfigKeys.DEBUG_LOG, c.debugLog);
         writeValue(editor, keep, ConfigKeys.DEBUG_SESSION, c.debugSession);
@@ -126,14 +152,6 @@ public final class ConfigStore {
         // Only the live snapshot is filtered; never rewrite the saved selection.
         current.whitelist = PauseAppInventory.effective(ctx, current.whitelist);
         return ConfigCodec.encode(current);
-    }
-
-    public static String dump(Context ctx) {
-        StringBuilder sb = new StringBuilder();
-        for (Map.Entry<String, ?> e : prefs(ctx).getAll().entrySet()) {
-            sb.append(e.getKey()).append('=').append(e.getValue()).append('\n');
-        }
-        return sb.toString();
     }
 
     public static void notifyConfigChanged(Context ctx) {

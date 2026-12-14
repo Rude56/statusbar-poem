@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
@@ -29,11 +30,11 @@ fun AppearanceScreen() {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val state = AppearanceUiState(
         uiMode = uiState.uiMode,
-        colorMode = ColorMode.fromValue(uiState.themeMode),
+        colorMode = uiState.colorMode,
         miuixMonet = uiState.miuixMonet,
         keyColor = uiState.keyColor,
-        paletteStyle = uiState.paletteStyle,
-        colorSpec = uiState.specVersion,
+        paletteStyle = remember(uiState.colorStyle) { uiState.paletteStyle },
+        colorSpec = remember(uiState.colorSpec) { uiState.specVersion },
         enableBlur = uiState.enableBlur,
         enableFloatingBottomBar = uiState.enableFloatingBottomBar,
         enableFloatingBottomBarBlur = uiState.enableFloatingBottomBarBlur,

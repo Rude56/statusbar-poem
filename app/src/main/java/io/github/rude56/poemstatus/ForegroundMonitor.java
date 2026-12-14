@@ -26,6 +26,7 @@ final class ForegroundMonitor {
     private final Runnable poll = this::poll;
     private Runnable timeout;
     private boolean active;
+    private boolean awaitingFirstResult;
     private boolean observedEvent;
     private boolean requested;
     private long requestId;
@@ -51,6 +52,8 @@ final class ForegroundMonitor {
         return current;
     }
 
+    void forgetCurrent() { current = ""; }
+
     void setMeasuring(boolean next) {
         measuring = next;
         taskEvents = queries = periodicChecks = 0;
@@ -66,6 +69,7 @@ final class ForegroundMonitor {
         if (active == next) return;
         active = next;
         if (next) {
+            awaitingFirstResult = true;
             nextAllowedAt = scheduler.now();
             requestRefresh();
             schedulePoll();
@@ -74,7 +78,7 @@ final class ForegroundMonitor {
             scheduler.cancel(refresh);
             clearInFlight();
             requested = false;
-            current = "";
+            // Sleep retains the last result only until the first query after wake.
         }
     }
 
@@ -126,10 +130,12 @@ final class ForegroundMonitor {
     private void finish(long id, String pkg) {
         if (!active || id != inFlight) return;
         clearInFlight();
-        if (pkg != null && !pkg.isEmpty() && !pkg.equals(current)) {
-            current = pkg;
-            changed.accept(pkg);
+        String next = pkg == null ? "" : pkg;
+        if ((awaitingFirstResult || !next.isEmpty()) && !next.equals(current)) {
+            current = next;
+            changed.accept(next);
         }
+        awaitingFirstResult = false;
         launchWhenReady();
     }
 

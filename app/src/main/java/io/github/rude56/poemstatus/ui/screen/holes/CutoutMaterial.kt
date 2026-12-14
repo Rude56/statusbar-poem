@@ -39,7 +39,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -50,11 +49,8 @@ import io.github.rude56.poemstatus.R
 import io.github.rude56.poemstatus.ui.HoleModeSamples
 import io.github.rude56.poemstatus.ui.component.material.SegmentedItem
 import io.github.rude56.poemstatus.ui.component.material.SegmentedListItem
-import io.github.rude56.poemstatus.ui.component.material.TonalCard
 import io.github.rude56.poemstatus.ui.component.material.TopBarBackButton
-import io.github.rude56.poemstatus.ui.screen.home.ToastHolder
 import io.github.rude56.poemstatus.ui.theme.holeColor
-import kotlinx.coroutines.delay
 
 @Composable
 fun CutoutMaterial(
@@ -62,14 +58,6 @@ fun CutoutMaterial(
     actions: CutoutActions,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
-
-    val toast = ToastHolder.message
-    LaunchedEffect(toast) {
-        if (toast != null) {
-            delay(2500)
-            ToastHolder.clear()
-        }
-    }
 
     Scaffold(
         topBar = {
@@ -93,14 +81,6 @@ fun CutoutMaterial(
         },
 
         contentWindowInsets = WindowInsets.safeDrawing,
-
-        snackbarHost = {
-            if (toast != null) {
-                Box(Modifier.padding(16.dp)) {
-                    ToastCard(message = toast)
-                }
-            }
-        },
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -254,19 +234,4 @@ private fun EmptyHoles() {
 @Composable
 private fun SectionTitle(text: String) {
     io.github.rude56.poemstatus.ui.component.material.SectionTitle(text = text)
-}
-
-@Composable
-private fun ToastCard(message: String, modifier: Modifier = Modifier) {
-    TonalCard(
-        modifier = modifier,
-        containerColor = MaterialTheme.colorScheme.errorContainer,
-    ) {
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onErrorContainer,
-            modifier = Modifier.padding(16.dp),
-        )
-    }
 }

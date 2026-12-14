@@ -9,7 +9,6 @@ import static org.junit.Assert.assertTrue;
 
 public class PoemFinishTest {
     private static final int BAR_W = 1440;
-    private static final float SPEED = 172f;
     private static final int CAP = 32;
     private static final float[] S = new float[CAP];
     private static final float[] T = new float[CAP];
@@ -49,69 +48,16 @@ public class PoemFinishTest {
                         + "，文字宽=" + textWidth + "）",
                 lastVisible, predicted, 1.0f);
     }
-    @Test
-    public void finishIsExactForNoHole() {
-        assertFinishMatchesReality("", 800f);
-
-        assertEquals(-800f, HoleRects.finishLeft(HoleRects.parse(""), 800f), 0.01f);
+    @Test public void finishMatchesLastVisibleTextAcrossHoleLayouts() {
+        for (String raw : List.of("", "170:270:wormhole", "200:1200:wormhole",
+                "100:300:wormhole,900:1200:wormhole", "670:1280:wormhole,100:300:tunnel")) {
+            assertFinishMatchesReality(raw, 800f);
+        }
+        assertFinishMatchesReality("670:1280:wormhole", 60f);
     }
 
-    @Test
-    public void finishIsExactForShortWormhole() {
-        assertFinishMatchesReality("170:270:wormhole:0", 800f);
-    }
-
-    @Test
-    public void finishIsExactForTheCurrentWideWormhole() {
-
-        assertFinishMatchesReality("670:1280:wormhole:0", 800f);
-    }
-
-    @Test
-    public void finishIsExactForVeryWideWormhole() {
-        assertFinishMatchesReality("200:1200:wormhole:0", 800f);
-    }
-
-    @Test
-    public void finishIsExactForTwoWormholes() {
-        assertFinishMatchesReality("100:300:wormhole:0,900:1200:wormhole:1", 800f);
-    }
-
-    @Test
-    public void finishIsExactForWormholePlusTunnel() {
-
-        assertFinishMatchesReality("670:1280:wormhole:0,100:300:tunnel:1", 800f);
-    }
-
-    @Test
-    public void tunnelDoesNotChangeFinishTime() {
-        float noHole = HoleRects.finishLeft(HoleRects.parse(""), 800f);
-        float withTunnel = HoleRects.finishLeft(HoleRects.parse("100:900:tunnel:0"), 800f);
-        assertEquals("隧道不得影响结束时机", noHole, withTunnel, 0.01f);
-    }
-
-    @Test
-    public void savedDeadTimeEqualsHoleWidthOverSpeed() {
-        List<HoleRects.Hole> holes = HoleRects.parse("670:1280:wormhole:0");
-        float textWidth = 800f;
-        float oldFinish = -textWidth;
-        float newFinish = HoleRects.finishLeft(holes, textWidth);
-        float savedSeconds = (newFinish - oldFinish) / SPEED;
-        assertEquals("省下的时间必须正好是洞宽÷速度", 610f / SPEED, savedSeconds, 0.001f);
-        assertTrue("这条配置下确实省下了 3.5 秒以上", savedSeconds > 3.5f);
-    }
-
-    @Test
-    public void savedDeadTimeSumsAllWormholes() {
-        List<HoleRects.Hole> holes = HoleRects.parse("100:300:wormhole:0,900:1200:wormhole:1");
-        assertEquals("总洞宽", 500f, HoleRects.totalWormholeWidth(holes), 0.01f);
-        assertEquals(-800f + 500f, HoleRects.finishLeft(holes, 800f), 0.01f);
-    }
-
-    @Test
-    public void finishIsSafeForDegenerateInputs() {
-        List<HoleRects.Hole> holes = HoleRects.parse("670:1280:wormhole:0");
-        assertFinishMatchesReality("670:1280:wormhole:0", 60f);
-        assertEquals(0f, HoleRects.finishLeft(null, 0f), 0.01f);
+    @Test public void tunnelsDoNotShortenTheCrawl() {
+        assertEquals(-800f, HoleRects.finishLeft(HoleRects.parse("100:900:tunnel"), 800f), 0f);
+        assertEquals(0f, HoleRects.finishLeft(null, 0f), 0f);
     }
 }

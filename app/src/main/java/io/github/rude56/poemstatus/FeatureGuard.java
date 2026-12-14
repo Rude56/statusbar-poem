@@ -26,8 +26,7 @@ public final class FeatureGuard {
     }
 
     /**
-     * 帧内热路径用的守卫：成功时不碰任何 Map（只在 disabled 非空时才有代价），
-     * 失败仍计数并熔断。{@link PowerRegressionTest#guardFastDoesNotTouchMapOnSuccess} 守着这条。
+     * 帧内热路径用的守卫：没有熔断时，正常成功不查表；失败仍计数并熔断。
      */
     public boolean guardFast(String id, Body body) {
         if (!disabled.isEmpty() && !admit(id)) {
@@ -35,7 +34,7 @@ public final class FeatureGuard {
         }
         try {
             body.run();
-            if (probeGranted.remove(id)) {
+            if (!probeGranted.isEmpty() && probeGranted.remove(id)) {
                 reset(id);
                 report("POEM guard recovered id=" + id);
             }
@@ -64,13 +63,8 @@ public final class FeatureGuard {
         int n = fails.getOrDefault(id, 0) + 1;
         fails.put(id, n);
 
-        boolean wasDisabled = disabled.contains(id);
-        if (n >= MAX_FAIL && !wasDisabled) {
-            disabled.add(id);
+        if (n >= MAX_FAIL && disabled.add(id)) {
             report("POEM guard fused id=" + id + " after " + n + " failures");
-        }
-        if (n >= MAX_FAIL) {
-            disabled.add(id);
         }
         return false;
     }

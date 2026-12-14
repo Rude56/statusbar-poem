@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,16 +28,17 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.rude56.poemstatus.AppState
+import io.github.rude56.poemstatus.LocalShowToast
 import io.github.rude56.poemstatus.PoemItem
 import io.github.rude56.poemstatus.PoemLibrary
 import io.github.rude56.poemstatus.PoemTextCodec
 import io.github.rude56.poemstatus.R
 import io.github.rude56.poemstatus.ui.LocalUiMode
 import io.github.rude56.poemstatus.ui.UiMode
+import io.github.rude56.poemstatus.ui.component.bottombar.BottomBarDestination
+import io.github.rude56.poemstatus.ui.component.bottombar.TabScrollEffect
 import io.github.rude56.poemstatus.ui.navigation3.LocalNavigator
 import io.github.rude56.poemstatus.ui.navigation3.Route
-import io.github.rude56.poemstatus.ui.screen.home.ToastHolder
-import io.github.rude56.poemstatus.ui.util.TopTabScrollRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -49,6 +49,7 @@ fun LibraryScreen(bottomInnerPadding: Dp = 0.dp) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val navigator = LocalNavigator.current
+    val showToast = LocalShowToast.current
     val poems = AppState.poems.value
     val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
@@ -86,10 +87,11 @@ fun LibraryScreen(bottomInnerPadding: Dp = 0.dp) {
     }
 
     val visibleIds = remember(filtered) { filtered.mapTo(HashSet(filtered.size * 2)) { it.id } }
-    fun formatError(error: PoemTextCodec.FormatException): String = if (error.unsupportedVersion) {
-        resources.getString(R.string.poem_backup_unsupported)
-    } else {
-        resources.getString(R.string.poem_format_error, error.line)
+    fun formatError(error: PoemTextCodec.FormatException): String = when {
+        error.resourceLimit -> resources.getString(R.string.poem_import_limit,
+            PoemTextCodec.MAX_IMPORT_ROWS, PoemTextCodec.MAX_IMPORT_CHARS)
+        error.unsupportedVersion -> resources.getString(R.string.poem_backup_unsupported)
+        else -> resources.getString(R.string.poem_format_error, error.line)
     }
 
     val draft = importForm?.draft
@@ -106,8 +108,8 @@ fun LibraryScreen(bottomInnerPadding: Dp = 0.dp) {
             val form = PoemImportForm(restored)
             importForm = if (checked is CheckedImport.Valid) form.acceptFile(restored, checked) else form
             when {
-                checked is CheckedImport.Invalid -> ToastHolder.show(formatError(checked.error))
-                message != null -> ToastHolder.show(resources.getString(message))
+                checked is CheckedImport.Invalid -> showToast(formatError(checked.error))
+                message != null -> showToast(resources.getString(message))
             }
         }
     }
@@ -150,15 +152,23 @@ fun LibraryScreen(bottomInnerPadding: Dp = 0.dp) {
                 while (importForm?.checked === checked) {
                     val base = AppState.poems.value
                     val change = withContext(Dispatchers.Default) { checked.prepare(base) }
+                    val fitsBudget = withContext(Dispatchers.Default) {
+                        change.rows?.let { PoemTextCodec.fitsBatchBudget(it) } ?: true
+                    }
                     if (importForm?.checked !== checked) break
                     if (AppState.poems.value !== base) continue
+                    if (!fitsBudget) {
+                        showToast(resources.getString(R.string.poem_import_limit,
+                            PoemTextCodec.MAX_IMPORT_ROWS, PoemTextCodec.MAX_IMPORT_CHARS))
+                        break
+                    }
                     val write = change.rows?.let { AppState.persistPoems(context, it) }
                     clearImport()
                     write?.join()
                     val message = if (checked.draft.mode == ImportMode.BATCH) {
                         resources.getString(R.string.batch_saved, change.count)
                     } else resources.getString(R.string.import_result, change.count, change.skipped)
-                    ToastHolder.show(message)
+                    showToast(message)
                     break
                 }
             } finally { merging = false }
@@ -231,15 +241,16 @@ fun LibraryScreen(bottomInnerPadding: Dp = 0.dp) {
         onCloseExport = { exportPreview = null },
         onCopyExport = {
             exportPreview?.let { snapshot ->
-                try {
+                val message = try {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
                         ?: error("Clipboard unavailable")
                     clipboard.setPrimaryClip(ClipData.newPlainText("poems", snapshot.text()))
                     exportPreview = null
-                    ToastHolder.show(resources.getString(R.string.poem_copied))
+                    R.string.poem_copied
                 } catch (_: RuntimeException) {
-                    ToastHolder.show(resources.getString(R.string.poem_copy_failed))
+                    R.string.poem_copy_failed
                 }
+                showToast(resources.getString(message))
             }
         },
         onExportFile = { exportPreview?.let(picker.export) },
@@ -269,11 +280,8 @@ fun LibraryScreen(bottomInnerPadding: Dp = 0.dp) {
         exportVisible = exportPreview != null,
     )
 
-    LaunchedEffect(listState) {
-        TopTabScrollRegistry.register(1) { listState.animateScrollToItem(0) }
-    }
-    DisposableEffect(Unit) {
-        onDispose { TopTabScrollRegistry.unregister(1) }
+    TabScrollEffect(BottomBarDestination.Library) {
+        if (listState.layoutInfo.totalItemsCount > 0) listState.animateScrollToItem(0)
     }
 
     when (LocalUiMode.current) {

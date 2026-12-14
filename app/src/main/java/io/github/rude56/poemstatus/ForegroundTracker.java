@@ -59,6 +59,7 @@ final class ForegroundTracker {
 
     void updateState(boolean enabled, boolean hasWhitelist, boolean interactive) {
         boolean needed = ForegroundMonitor.shouldTrack(enabled, hasWhitelist, interactive);
+        if (!enabled || !hasWhitelist) monitor.forgetCurrent();
         if (needed == tracking) return;
         tracking = needed;
         if (needed && !registrationAttempted) {

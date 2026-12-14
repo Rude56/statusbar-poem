@@ -6,6 +6,7 @@ import androidx.compose.foundation.MutatorMutex
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.unit.IntSize
@@ -25,8 +26,10 @@ class DampedDragAnimation(
     val initialScale: Float,
     val pressedScale: Float,
     val canDrag: (Offset) -> Boolean = { true },
+    val onTap: () -> Unit = {},
     val onDragStarted: DampedDragAnimation.(position: Offset) -> Unit,
     val onDragStopped: DampedDragAnimation.() -> Unit,
+    val onDragCancelled: DampedDragAnimation.() -> Unit = {},
     val onDrag: DampedDragAnimation.(size: IntSize, dragAmount: Offset) -> Unit,
 ) {
 
@@ -63,23 +66,41 @@ class DampedDragAnimation(
     val scaleY: Float get() = scaleYAnimation.value
     val velocity: Float get() = velocityAnimation.value
 
-    val modifier: Modifier = Modifier.pointerInput(Unit) {
+    val modifier: Modifier = Modifier.pointerInput(this) {
+        var downPosition = Offset.Zero
+        var downPointer: PointerId? = null
+        var movedBeyondSlop = false
+        fun trackMovement(pointer: PointerId, position: Offset) {
+            if (pointer != downPointer || (position - downPosition).getDistance() > viewConfiguration.touchSlop) {
+                movedBeyondSlop = true
+            }
+        }
         inspectDragGestures(
             onDragStart = { down ->
+                downPosition = down.position
+                downPointer = down.id
+                movedBeyondSlop = false
                 onDragStarted(down.position)
                 press()
             },
-            onDragEnd = {
+            onDragEnd = { up ->
+                trackMovement(up.id, up.position)
                 onDragStopped()
                 release()
+                // The indicator overlays the tab's clickable. Only an actual tap may reselect it.
+                if (!movedBeyondSlop) {
+                    up.consume()
+                    onTap()
+                }
             },
             onDragCancel = {
-                onDragStopped()
+                onDragCancelled()
                 release()
             }
         ) { change, dragAmount ->
             val position = change.position
             val previousPosition = change.previousPosition
+            trackMovement(change.id, position)
 
             val isInside = canDrag(position)
             val wasInside = canDrag(previousPosition)

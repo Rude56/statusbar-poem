@@ -25,6 +25,9 @@ final class TintState {
 
     boolean hasSignal() { return signals != 0; }
 
+    // Cached desktop signals cannot supply the lockscreen's drawing color.
+    boolean needsFallback() { return lockedMode || !hasSignal(); }
+
     // 锁屏时系统不推送 appearance 事件，任何 tint 推送也是桌面值。
     // 进入锁屏后跳过缓存，颜色完全由兜底采样（锁屏原生时钟）决定。
     private volatile boolean lockedMode;

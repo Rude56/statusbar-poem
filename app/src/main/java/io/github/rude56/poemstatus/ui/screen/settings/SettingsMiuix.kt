@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -171,6 +172,11 @@ private fun MiuixSettingsSection(
                     title = stringResource(R.string.holes_title),
                     value = settingsHolesValue(state.holeCount),
                     onClick = actions.onOpenHoles,
+                )
+                MiuixSettingsLink(
+                    icon = Icons.Rounded.Visibility,
+                    title = stringResource(R.string.icon_occlusion_title),
+                    onClick = actions.onOpenIconOcclusion,
                 )
                 MiuixSettingsLink(
                     icon = Icons.Rounded.Palette,

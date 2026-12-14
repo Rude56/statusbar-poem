@@ -4,8 +4,8 @@ import android.os.Build
 import io.github.rude56.poemstatus.AppState
 import io.github.rude56.poemstatus.BuildConfig
 import io.github.rude56.poemstatus.ConfigProvider
-import io.github.rude56.poemstatus.LogExportChannel
 import io.github.rude56.poemstatus.DebugLogStore
+import io.github.rude56.poemstatus.LogExportChannel
 import io.github.rude56.poemstatus.PauseAppInventory
 import io.github.rude56.poemstatus.PoemConfig
 import io.github.rude56.poemstatus.app
@@ -69,28 +69,39 @@ internal object DebugLogRecording {
 internal fun formatReportTime(time: Instant, zone: ZoneId): String =
     DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(time.atZone(zone))
 
-internal fun systemUiReport(snapshot: DebugLogStore.Snapshot?): String = buildString {
+internal fun formatDebugReport(log: ReportLog, lastState: String, revision: Long, details: String): String = buildString {
+    val text = log.snapshot?.text().orEmpty()
+    appendLine("状态栏古诗 · 调试报告")
+    appendLine(log.status)
+    appendLine()
+    appendLine(diagnosticOverview(log.snapshot, lastState, revision))
+    append(details)
     appendLine("【系统界面原始记录】")
-    val text = snapshot?.text().orEmpty()
-    if (text.isBlank()) { appendLine("无原始记录。"); return@buildString }
-    appendLine("+ 为录制内时间；play 为诗句播放序号；FRAME 为模块绘制统计，不是系统帧率。")
-    appendLine(text)
+    if (text.isBlank()) {
+        appendLine("无原始记录。")
+    } else {
+        appendLine("+0.123s 表示系统界面开始录制后 0.123 秒；play 为诗句播放序号；FRAME 为模块绘制统计，不是系统帧率。")
+        appendLine("UI + 表示本次采样新见到的记录，UI - 表示上次见到但本次未见到的记录。")
+    }
+    append(text)
+}
+
+internal fun deviceModelLine(manufacturer: String, model: String): String {
+    fun field(value: String) = value.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
+        .joinToString(" ").ifEmpty { "未知" }
+    return "设备型号：${field(model)}（厂商：${field(manufacturer)}）"
 }
 
 private fun buildReport(config: PoemConfig, session: String, poemCount: Int, enabledPoems: Int,
                         lastState: String, log: ReportLog): String {
     val appearance = SettingsRepositoryImpl()
-    fun clean(value: String): String = value.replace('\n', ' ').replace('\r', ' ')
     val zone = ZoneId.systemDefault()
     val started = Instant.ofEpochMilli(session.substringBefore('-').toLong())
-    return buildString {
-        appendLine("状态栏古诗 · 调试报告")
-        appendLine(log.status)
-        appendLine()
-        appendLine(diagnosticOverview(log.snapshot, lastState, config.configRevision))
-        appendLine("【设备与时间】")
+    val details = buildString {
+        appendLine("【设备、版本与时间】")
+        appendLine(deviceModelLine(Build.MANUFACTURER, Build.MODEL))
         appendLine("应用版本：${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-        appendLine("设备：${clean(Build.MANUFACTURER)} ${clean(Build.MODEL)}；Android ${clean(Build.VERSION.RELEASE)}（SDK ${Build.VERSION.SDK_INT}）")
+        appendLine("系统版本：Android API ${Build.VERSION.SDK_INT}")
         appendLine("点击开始记录：${formatReportTime(started, zone)}")
         appendLine("生成报告：${formatReportTime(Instant.now(), zone)}")
         appendLine()
@@ -100,8 +111,8 @@ private fun buildReport(config: PoemConfig, session: String, poemCount: Int, ena
         appendLine(appearanceSummary(appearance.uiMode, appearance.themeMode, appearance.pageScale))
         appendLine("Miuix 动态配色${onOff(appearance.miuixMonet)} · 预测性返回${onOff(appearance.enablePredictiveBack)} · 侧滑返回${onOff(appearance.enableSwipeDismiss)} · 模糊${onOff(appearance.enableBlur)}")
         appendLine()
-        append(systemUiReport(log.snapshot))
     }
+    return formatDebugReport(log, lastState, config.configRevision, details)
 }
 
 internal fun appearanceSummary(mode: String, theme: Int, scale: Float): String {

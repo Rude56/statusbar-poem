@@ -12,10 +12,9 @@ android {
         applicationId "io.github.rude56.poemstatus"
         minSdk 33
         targetSdk 37
-        // versionName 是给人看的发布日期；versionCode 是给系统比大小的序号，每发一版 +1。
-        // tag 为 <versionCode>-<versionName>，如 3-2026.11.27。
-        versionCode 3
-        versionName "2026.11.27"
+        // 递增版本码以覆盖安装更新，并保留现有用户数据。
+        versionCode 4
+        versionName "2026.12.14-fix.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 

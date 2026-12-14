@@ -23,7 +23,6 @@ import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.icon.extended.Delete
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -37,13 +36,10 @@ import androidx.compose.ui.unit.dp
 import io.github.rude56.poemstatus.R
 import io.github.rude56.poemstatus.ui.component.miuix.BackButton
 import io.github.rude56.poemstatus.ui.HoleModeSamples
-import io.github.rude56.poemstatus.ui.component.miuix.WarningCard
-import io.github.rude56.poemstatus.ui.screen.home.ToastHolder
 import io.github.rude56.poemstatus.ui.theme.LocalEnableBlur
 import io.github.rude56.poemstatus.ui.theme.holeColor
 import io.github.rude56.poemstatus.ui.util.BlurredBar
 import io.github.rude56.poemstatus.ui.util.rememberBlurBackdrop
-import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.FloatingActionButton
 import top.yukonga.miuix.kmp.basic.Icon
@@ -72,14 +68,6 @@ fun CutoutMiuix(
     val blurActive = backdrop != null
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
 
-    val toast = ToastHolder.message
-    LaunchedEffect(toast) {
-        if (toast != null) {
-            delay(2500)
-            ToastHolder.clear()
-        }
-    }
-
     Scaffold(
         topBar = {
             BlurredBar(backdrop) {
@@ -104,15 +92,6 @@ fun CutoutMiuix(
             }
         },
         popupHost = { },
-
-        snackbarHost = {
-            if (toast != null) {
-                Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    WarningCard(message = toast)
-                }
-            }
-        },
-
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout),
     ) { innerPadding ->
         Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {

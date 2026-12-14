@@ -31,6 +31,7 @@ public final class ConfigCodec {
             o.put(ConfigKeys.POEMS_SEEDED, cfg.poemsSeeded);
             o.put(ConfigKeys.WHITELIST_SEEDED, cfg.whitelistSeeded);
             o.put(ConfigKeys.HOLES_JSON, cfg.holesJson == null ? "" : cfg.holesJson);
+            o.put(ConfigKeys.ICON_OCCLUSION, cfg.iconOcclusion);
             o.put(ConfigKeys.CONFIG_REVISION, cfg.configRevision);
             o.put(ConfigKeys.DEBUG_LOG, cfg.debugLog);
             o.put(ConfigKeys.DEBUG_SESSION, cfg.debugSession);
@@ -78,6 +79,10 @@ public final class ConfigCodec {
         c.poemsSeeded = o.optBoolean(ConfigKeys.POEMS_SEEDED, false);
         c.whitelistSeeded = o.optBoolean(ConfigKeys.WHITELIST_SEEDED, false);
         c.holesJson = o.optString(ConfigKeys.HOLES_JSON, "");
+        // 非字符串（对象/数组/数字）一律回退空串：org.json 的 optString 会把任意值
+        // toString 后塞进来，那样畸形数据会被当成「合法选择集」解析，语义不可控。
+        c.iconOcclusion = o.opt(ConfigKeys.ICON_OCCLUSION) instanceof String
+                ? o.optString(ConfigKeys.ICON_OCCLUSION, "") : "";
         c.configRevision = o.optLong(ConfigKeys.CONFIG_REVISION, 0L);
         c.debugLog = o.optBoolean(ConfigKeys.DEBUG_LOG, c.debugLog);
         c.debugSession = o.optString(ConfigKeys.DEBUG_SESSION, "");

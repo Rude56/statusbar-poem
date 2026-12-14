@@ -83,14 +83,9 @@ fun AboutMaterial(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     content = state.links.map { link ->
                         {
+                            // 不覆写容器色：与「离线与隐私」同用默认分段卡片底色，浅色主题下才看得出背景。
                             SegmentedListItem(
                                 onClick = { actions.onOpenLink(link.url) },
-
-                                colors = ListItemDefaults.segmentedColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceBright,
-                                    disabledContainerColor = MaterialTheme.colorScheme.surfaceBright,
-                                    supportingContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
                                 headlineContent = { Text(link.title) },
                                 supportingContent = link.summary?.let { { Text(it) } },
                                 trailingContent = {

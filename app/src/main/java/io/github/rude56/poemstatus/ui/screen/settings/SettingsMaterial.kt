@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Icon
@@ -156,6 +157,13 @@ private fun MaterialSettingsSection(
                     title = stringResource(R.string.holes_title),
                     value = settingsHolesValue(state.holeCount),
                     onClick = actions.onOpenHoles,
+                )
+            },
+            {
+                MaterialSettingsLink(
+                    icon = Icons.Rounded.Visibility,
+                    title = stringResource(R.string.icon_occlusion_title),
+                    onClick = actions.onOpenIconOcclusion,
                 )
             },
             {

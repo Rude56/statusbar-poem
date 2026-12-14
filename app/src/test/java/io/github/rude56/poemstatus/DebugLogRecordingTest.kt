@@ -1,18 +1,23 @@
 package io.github.rude56.poemstatus
 
-import io.github.rude56.poemstatus.ui.util.appearanceSummary
-import io.github.rude56.poemstatus.ui.util.ReportLog
+import io.github.rude56.poemstatus.ui.screen.about.reportDrafts
+import io.github.rude56.poemstatus.ui.screen.about.restoreReportDraft
+import io.github.rude56.poemstatus.ui.util.PickerFiles
 import io.github.rude56.poemstatus.ui.util.RecordingStart
-import io.github.rude56.poemstatus.ui.util.diagnosticOverview
+import io.github.rude56.poemstatus.ui.util.ReportLog
+import io.github.rude56.poemstatus.ui.util.appearanceSummary
 import io.github.rude56.poemstatus.ui.util.configurationSummary
+import io.github.rude56.poemstatus.ui.util.deviceModelLine
+import io.github.rude56.poemstatus.ui.util.diagnosticOverview
+import io.github.rude56.poemstatus.ui.util.formatDebugReport
 import io.github.rude56.poemstatus.ui.util.formatReportTime
 import io.github.rude56.poemstatus.ui.util.withRecording
-import io.github.rude56.poemstatus.ui.util.PickerFiles
-import io.github.rude56.poemstatus.ui.util.systemUiReport
 import java.time.Instant
 import java.time.ZoneId
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -49,15 +54,27 @@ class DebugLogRecordingTest {
             Instant.parse("2026-11-27T15:44:31.447Z"), ZoneId.of("Asia/Singapore")))
         assertEquals("+11.130s", Log.formatRelativeTime(11_130))
         assertEquals("+0.007s", Log.formatRelativeTime(7))
-        val tail = Log.Snapshot(arrayOf("+11.130s PLAY pause reason=screen-off"), 4, "启动信息").text()
-        val complete = systemUiReport(DebugLogStore.Snapshot(true, tail))
-        assertTrue(complete.contains("启动信息"))
-        assertTrue(complete.contains("Earlier lines overwritten: 4"))
-        assertTrue(complete.contains("PLAY pause reason=screen-off"))
-        assertFalse(complete.contains("结束确认"))
-        val partial = systemUiReport(DebugLogStore.Snapshot(false, ""))
-        assertTrue(partial.contains("无原始记录"))
-        assertFalse(partial.contains("已确认结束"))
+        val device = deviceModelLine("示例厂商", "样机\r\nPro")
+        assertEquals("设备型号：样机 Pro（厂商：示例厂商）", device)
+        val details = "$device\n应用端设置\n"
+        val events = "+11.130s PLAY pause reason=screen-off\n" +
+            "+11.131s PILL title=\"示例胶囊\" text=\"海上生明月\r\n" +
+            "+99999999999999999999.000s PLAY pause reason=view-replaced play=2 progress=31%\n第二行\"  "
+        for (header in listOf("", "+0.001s Recording started in SystemUI. module=old\n",
+            "+0.002s Recording started in SystemUI. privacy=v2 module=previous\n",
+            "+0.003s ${Log.RECORDING_HEADER}module=test\n")) {
+            val raw = header + events
+            val count = if (header.isEmpty()) 2 else 3 // Embedded newlines are not additional ring entries.
+            val live = ReportLog.live(LiveLog(raw, count, 0, 100), RecordingStart(150, 9), 9)
+            val cached = ReportLog.cached(DebugLogStore.Snapshot(false, raw))
+            for ((source, status) in listOf(live to "日志完整 · 共 $count 条", cached to "仅有上次同步的日志 · 无法确认最后一段是否已收录")) {
+                val report = formatDebugReport(source, "CLOCK", 1, details)
+                assertEquals(status, report.lineSequence().elementAt(1))
+                assertTrue(device in report.lineSequence())
+                assertTrue("屏幕不处于交互状态" in report.substringBefore("【系统界面原始记录】"))
+                assertTrue(report.endsWith("\n$raw"))
+            }
+        }
     }
 
     @Test
@@ -75,7 +92,7 @@ class DebugLogRecordingTest {
 
     @Test fun reportsOnlyWhatTheLatestEventsActuallyEstablish() {
         val raw = """
-            Recording started in SystemUI. module=test window=Example candidate=2 route=instance-listener
+            ${Log.RECORDING_HEADER}module=test window=Example candidate=2 route=instance-listener
             +0.001s CONF apply ver=7 enabled=true
             +1.000s PLAY pause reason=lockscreen play=2 progress=31%
             +3.100s PLAY resume-same play=2 progress=31%
@@ -92,7 +109,7 @@ class DebugLogRecordingTest {
         assertTrue(diagnosticOverview(snapshot, "CLOCK", 7).contains("设置已同步（编号 7）"))
         val missing = diagnosticOverview(DebugLogStore.Snapshot(false, "+1.000s SCREEN mode=locked"), "CLOCK", 8)
         assertTrue(missing.contains("设置同步状态未知")); assertFalse(missing.contains("设置已同步"))
-        assertTrue(systemUiReport(snapshot).contains(raw))
+        assertTrue(formatDebugReport(ReportLog.cached(snapshot), "CRAWL", 8, "").contains(raw))
     }
 
     @Test fun noTimelineDoesNotInventADiagnosisOrClaimACompleteRecording() {
@@ -102,7 +119,13 @@ class DebugLogRecordingTest {
         val known = diagnosticOverview(empty, ConfigProvider.NO_WINDOW, 1)
         assertTrue(known.contains("已确认未找到可监听的状态栏窗口")); assertFalse(known.contains("稍等几秒"))
         assertTrue(diagnosticOverview(null, "IDLE", 1).contains("副本读取失败"))
-        assertFalse(systemUiReport(empty).contains("已确认结束"))
+        for ((source, status) in listOf(ReportLog.cached(null) to "未能读取本机日志副本",
+            ReportLog.cached(empty) to "尚未收到系统界面日志")) {
+            val report = formatDebugReport(source, "IDLE", 1, "")
+            assertEquals(status, report.lineSequence().elementAt(1))
+            assertTrue("无原始记录。" in report.lineSequence())
+            assertFalse("日志完整" in report || "已确认结束" in report)
+        }
     }
 
     @Test fun appearanceUsesTheSameNamesAsSettingsAndDoesNotGuessUnknownModes() {
@@ -115,16 +138,19 @@ class DebugLogRecordingTest {
         val current = LiveLog("+0.000s first\n+2.100s last", 2, 0, 100)
         val start = RecordingStart(150, 9)
         assertEquals("日志完整 · 共 2 条", ReportLog.live(current, start, 9).status)
-        val wrapped = current.copy(count = 500, omitted = 4)
-        assertEquals("已保留 500 条记录 · 较早的 4 条已被覆盖", ReportLog.live(wrapped, start, 9).status)
-        for (report in listOf(ReportLog.live(current.copy(processStart = 151), start, 9),
+        val retained = Array(Log.RING) { "+2.100s PILL text=保留的样本$it" }
+        val header = Log.RECORDING_HEADER + "module=test"
+        val raw = Log.Snapshot(retained, 4, header).text()
+        val wrapped = ReportLog.live(current.copy(text = raw, count = retained.size, omitted = 4), start, 9)
+        val report = formatDebugReport(wrapped, "CLOCK", 1, "")
+        assertEquals("已保留 ${retained.size} 条记录 · 较早的 4 条已被覆盖", report.lineSequence().elementAt(1))
+        assertTrue(raw.startsWith("$header\n较早的日志已被覆盖 / Earlier lines overwritten: 4\n"))
+        assertTrue(report.endsWith("\n$raw"))
+        for (partial in listOf(ReportLog.live(current.copy(processStart = 151), start, 9),
             ReportLog.live(current, start, 10), ReportLog.live(current, null, 9),
-            ReportLog.live(current, start, -1), ReportLog.cached(null),
-            ReportLog.cached(DebugLogStore.Snapshot(false, "")),
-            ReportLog.cached(DebugLogStore.Snapshot(false, current.text)))) {
-            assertFalse(report.status.contains("日志完整"))
+            ReportLog.live(current, start, -1), ReportLog.cached(DebugLogStore.Snapshot(true, raw)))) {
+            assertFalse(partial.status.contains("日志完整"))
         }
-        assertTrue(ReportLog.cached(DebugLogStore.Snapshot(false, current.text)).snapshot!!.text().endsWith("last"))
     }
 
     @Test fun summaryCombinesOnlyAShortVerifiedHandoffOfTheSamePoem() {
@@ -148,12 +174,23 @@ class DebugLogRecordingTest {
     fun reportSnapshotSurvivesPickerRecreationAndCancelDoesNotAffectRecording() {
         val dir = temp.newFolder()
         val recording = PoemConfig().withRecording(true) { "live-session" }
-        val report = "状态栏古诗 · 调试报告\nPLAY initial phase=CRAWL\n"
-        val ticket = PickerFiles(dir).stage(PickerFiles.Kind.EXPORT, report)
-        val restored = PickerFiles(dir)
-        org.junit.Assert.assertArrayEquals(report.toByteArray(Charsets.UTF_8), restored.file(ticket).readBytes())
-        restored.discard(ticket)
-        assertFalse(restored.file(ticket).exists())
+        val oldReport = "旧报告\r\nPILL title=示例胶囊 text=海上生明月\r\n"
+        val oldFiles = PickerFiles(dir.resolve("log-picker"))
+        val oldTicket = oldFiles.stage(PickerFiles.Kind.EXPORT, oldReport)
+        val otherKind = oldFiles.stage(PickerFiles.Kind.FILE, "不是导出草稿")
+        val report = "状态栏古诗 · 调试报告\n+1.200s UI + text=诗句正文\n"
+        val ticket = reportDrafts(dir).stage(PickerFiles.Kind.EXPORT, report)
+        val selected = checkNotNull(restoreReportDraft(dir, ticket))
+        assertEquals(dir.resolve("log-picker-v2").resolve(ticket), selected)
+        assertArrayEquals(report.toByteArray(Charsets.UTF_8), selected.readBytes())
+        assertTrue(selected.delete()) // Cancel only the selected draft; never fall back to another ticket.
+        assertNull(restoreReportDraft(dir, ticket))
+        val unrelated = PickerFiles(dir.resolve("other-picker")).stage(PickerFiles.Kind.EXPORT, "其他导出")
+        for (wrong in listOf("../log-picker/$oldTicket", "EXPORT-not-a-ticket", otherKind, unrelated)) {
+            assertNull(restoreReportDraft(dir, wrong))
+        }
+        assertArrayEquals(oldReport.toByteArray(Charsets.UTF_8), checkNotNull(restoreReportDraft(dir, oldTicket)).readBytes())
+        assertTrue(oldFiles.file(otherKind).isFile)
         assertEquals("live-session", recording.debugSession)
         assertTrue(recording.debugLog)
     }

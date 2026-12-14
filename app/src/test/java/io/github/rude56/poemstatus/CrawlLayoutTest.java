@@ -94,23 +94,30 @@ public class CrawlLayoutTest {
         assertEquals(2, host.measurements);
     }
 
-    @Test public void densityOnlyWithUnchangedWindowUpdatesFinishAndWormholeClipping() {
+    @Test public void finishAndClippingUseOnlyThePartOfAWormholeInsideTheHost() {
         HostFont host = new HostFont();
-        var holes = HoleRects.parse("300:340:wormhole");
         CrawlLayout layout = host.layout;
-        layout.update(TEXT, 4, 1, 1440, 112, 0, 0, holes);
+        var holes = HoleRects.parse("0:120:wormhole,350:99999:wormhole");
+        layout.update(TEXT, 4, 1, 300, 84, 100, 0, holes); // Screen [100, 400).
+        assertEquals(20 + 50 - 208, layout.finishLeft, DELTA);
         ScrollPosition before = layout.position(200, 0);
         host.hostPx = 39;
-        assertTrue(layout.update(TEXT, 3, 1, 1440, 112, 0, 0, holes));
-        assertEquals(-116f, layout.finishLeft, DELTA); // 40 - 4 * 39
+        layout.update(TEXT, 3, 1, 300, 84, 100, 0, holes);
+        assertEquals(20 + 50 - 156, layout.finishLeft, DELTA);
         float left = layout.leftFor(before);
-        float[] screen = new float[2], text = new float[2], widths = new float[2];
-        int count = HoleRects.wormholeSegments(holes, left, layout.right(left), 0, screen, text, widths, 2);
-        assertEquals(2, count);
-        float[] clipLeft = new float[2], clipRight = new float[2];
-        assertEquals(2, HoleRects.visibleSegments(holes, screen, widths, count, left, layout.right(left),
-                0, layout.width, clipLeft, clipRight));
-        assertEquals(156, (clipRight[0] - clipLeft[0]) + (clipRight[1] - clipLeft[1]), DELTA);
+        float[] s = new float[3], t = new float[3], w = new float[3];
+        int n = HoleRects.wormholeSegments(layout.visibleHoles, left, layout.right(left),
+                layout.screenOriginX, s, t, w, s.length);
+        float[] clipL = new float[3], clipR = new float[3];
+        assertEquals(1, HoleRects.visibleSegments(layout.visibleHoles, s, w, n, left, layout.right(left),
+                layout.screenOriginX, layout.width, clipL, clipR));
+        assertEquals(250, clipL[0], DELTA);
+        assertEquals(350, clipR[0], DELTA);
+
+        layout.update(TEXT, 3, 1, 300, 84, 0, 0, holes);
+        assertEquals(120 - 156, layout.finishLeft, DELTA); // Right hole is now entirely outside.
+        layout.update(TEXT, 3, 1, 300, 84, 100, 0, holes);
+        assertEquals(20 + 50 - 156, layout.finishLeft, DELTA);
     }
 
     @Test public void pausedDensityChangeResumesSamePoemAtNewSizeWithoutAnExtraStart() {

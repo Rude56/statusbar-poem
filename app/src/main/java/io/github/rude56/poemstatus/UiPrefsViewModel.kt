@@ -2,30 +2,38 @@ package io.github.rude56.poemstatus
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import io.github.rude56.poemstatus.data.repository.SettingsRepositoryImpl
 import io.github.rude56.poemstatus.ui.UiMode
 import io.github.rude56.poemstatus.ui.theme.ThemeController
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-class UiPrefsViewModel(
-    private val savedStateHandle: SavedStateHandle,
-) : ViewModel() {
-    private val prefs: SharedPreferences =
-        app.getSharedPreferences("settings", Context.MODE_PRIVATE)
+internal class UiPrefsViewModel : ViewModel() {
+    private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE).also {
+        SettingsRepositoryImpl.initialize(it, ConfigStore.usesNewInstallDefaults(app))
+    }
+    private val session = AppState.attach(readState())
+    val state = session.state
+
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key in observedKeys) {
-            _state.value = readState()
+            session.preferencesChanged(readState())
         }
     }
 
-    private val _state = MutableStateFlow(readState())
-    val state: StateFlow<UiPrefsState> = _state.asStateFlow()
-
     init {
         prefs.registerOnSharedPreferenceChangeListener(listener)
+        viewModelScope.launch {
+            session.initialize {
+                withContext(Dispatchers.IO) {
+                    val saved = ConfigStore.load(app)
+                    saved to PoemLibrary.load(saved.poemsSeeded, saved.poemsJson)
+                }
+            }
+        }
     }
 
     override fun onCleared() {

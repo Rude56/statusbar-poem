@@ -17,7 +17,7 @@ public final class PoemItem {
     public final int charCount;
 
     public PoemItem(String id, String text, boolean enabled) {
-        this.text = text == null ? "" : text.trim();
+        this.text = text == null ? "" : text;
         this.id = (id == null || id.isEmpty()) ? stableId(this.text) : id;
         this.enabled = enabled;
         this.charCount = this.text.codePointCount(0, this.text.length());
@@ -44,7 +44,7 @@ public final class PoemItem {
             return null;
         }
         String text = o.optString("text", "");
-        if (text.trim().isEmpty()) {
+        if (text.isEmpty()) {
             return null;
         }
         return new PoemItem(
@@ -82,7 +82,7 @@ public final class PoemItem {
     }
 
     public static String stableId(String text) {
-        String raw = text == null ? "" : text.trim();
+        String raw = PoemLibrary.normalizedBody(text);
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] digest = md.digest(raw.getBytes(StandardCharsets.UTF_8));

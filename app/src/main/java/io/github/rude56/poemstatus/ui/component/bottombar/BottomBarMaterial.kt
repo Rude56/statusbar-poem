@@ -27,11 +27,7 @@ fun BottomBarMaterial() {
             val selected = mainPagerState.selectedPage == index
             NavigationBarItem(
                 selected = selected,
-                onClick = {
-                    if (!selected) {
-                        mainPagerState.animateToPage(index)
-                    }
-                },
+                onClick = { mainPagerState.onTabClick(index) },
                 icon = {
                     Icon(
                         if (selected) destination.filledIcon else destination.outlinedIcon,

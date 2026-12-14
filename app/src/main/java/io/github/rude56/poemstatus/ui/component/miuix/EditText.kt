@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -44,6 +45,7 @@ fun EditText(
     textHint: String = "",
     enabled: Boolean = true,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
     titleColor: BasicComponentColors = EditTextDefaults.titleColor(),
     summaryColor: BasicComponentColors = EditTextDefaults.summaryColor(),
     rightActionColor: BasicComponentColors = EditTextDefaults.rightActionColors(),
@@ -108,6 +110,7 @@ fun EditText(
                         }
                     ),
                     keyboardOptions = keyboardOptions,
+                    keyboardActions = keyboardActions,
                     singleLine = singleLine,
                     cursorBrush = SolidColor(colorScheme.primary),
                     interactionSource = interactionSource,

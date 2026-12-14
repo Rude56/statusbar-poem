@@ -29,6 +29,7 @@ public final class PoemConfig {
     public boolean poemsSeeded = false;
 
     public String holesJson = "";
+    public String iconOcclusion = "";
 
     public long configRevision = 0L;
 
@@ -54,6 +55,7 @@ public final class PoemConfig {
         if (holesJson == null) {
             holesJson = "";
         }
+        if (iconOcclusion == null) iconOcclusion = "";
 
         return this;
     }
@@ -93,6 +95,7 @@ public final class PoemConfig {
         c.poemsJson = poemsJson;
         c.poemsSeeded = poemsSeeded;
         c.holesJson = holesJson;
+        c.iconOcclusion = iconOcclusion;
 
         c.configRevision = configRevision;
         return c;

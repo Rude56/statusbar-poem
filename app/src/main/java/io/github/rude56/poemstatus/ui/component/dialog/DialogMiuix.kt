@@ -5,6 +5,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -36,12 +40,15 @@ fun ConfirmDialogMiuix(
         title = visuals.title,
         onDismissRequest = { onResult(ConfirmResult.Canceled) },
         content = {
-            Column {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 640.dp),
+            ) {
                 if (visuals.content != null) {
                     Text(
                         text = visuals.content,
                         fontSize = MiuixTheme.textStyles.body2.fontSize,
                         color = MiuixTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                     )
                 }
                 Row(

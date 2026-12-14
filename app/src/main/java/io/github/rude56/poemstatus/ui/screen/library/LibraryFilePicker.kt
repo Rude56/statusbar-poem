@@ -6,10 +6,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
-import io.github.rude56.poemstatus.ui.util.PickerFiles
+import io.github.rude56.poemstatus.LocalShowToast
 import io.github.rude56.poemstatus.PoemTextCodec
 import io.github.rude56.poemstatus.R
-import io.github.rude56.poemstatus.ui.screen.home.ToastHolder
+import io.github.rude56.poemstatus.ui.util.PickerFiles
 import io.github.rude56.poemstatus.ui.util.readTextFrom
 import io.github.rude56.poemstatus.ui.util.writeTextTo
 import kotlinx.coroutines.CancellationException
@@ -27,6 +27,7 @@ internal fun rememberLibraryPicker(
     onImport: (ImportDraft?, ImportDraft, CheckedImport?, Int?) -> Unit,
 ): LibraryPicker {
     val context = LocalContext.current.applicationContext
+    val showToast = LocalShowToast.current
     val files = remember(context) { PickerFiles(File(context.noBackupFilesDir, "poem-picker")) }
     val scope = rememberCoroutineScope()
     val deliver by rememberUpdatedState(onImport)
@@ -46,7 +47,7 @@ internal fun rememberLibraryPicker(
         if (kind == PickerFiles.Kind.EXPORT) {
             if (uri != null) {
                 val ok = writeTextTo(context, uri, files.file(id))
-                ToastHolder.show(context.getString(if (ok) R.string.poem_export_done else R.string.poem_export_failed))
+                showToast(context.getString(if (ok) R.string.poem_export_done else R.string.poem_export_failed))
             }
         } else {
             val restored = original ?: withContext(Dispatchers.IO) {
@@ -54,7 +55,7 @@ internal fun rememberLibraryPicker(
                     ImportDraft(files.file(id).readText(), if (kind == PickerFiles.Kind.FILE) ImportMode.FILE else ImportMode.PASTE)
                 } catch (_: IOException) { null }
             }
-            if (restored == null) ToastHolder.show(context.getString(R.string.poem_import_read_failed))
+            if (restored == null) showToast(context.getString(R.string.poem_import_read_failed))
             else {
                 val content = uri?.let { readTextFrom(context, it) }
                 val checked = content?.let { withContext(Dispatchers.Default) { ImportDraft(it, ImportMode.FILE).check() } }
@@ -83,7 +84,8 @@ internal fun rememberLibraryPicker(
                 ticket = null
                 original = null
                 if (unused != null) withContext(Dispatchers.IO) { files.discard(unused) }
-                ToastHolder.show(context.getString(if (kind == PickerFiles.Kind.EXPORT) R.string.poem_export_failed else R.string.poem_import_read_failed))
+                val error = if (kind == PickerFiles.Kind.EXPORT) R.string.poem_export_failed else R.string.poem_import_read_failed
+                showToast(context.getString(error))
             } finally { staging = false }
         }
     }

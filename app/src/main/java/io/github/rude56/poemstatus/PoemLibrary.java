@@ -77,7 +77,7 @@ public final class PoemLibrary {
     }
 
     static String normalizedBody(String text) {
-        return text == null ? "" : text.replace("\r\n", "\n").replace('\r', '\n').trim();
+        return text == null ? "" : text.replace("\r\n", "\n").replace('\r', '\n');
     }
 
     static PoemItem withUniqueId(PoemItem poem, Set<String> reserved) {
@@ -126,8 +126,8 @@ public final class PoemLibrary {
     }
 
     public static PoemItem add(List<PoemItem> list, String text) {
-        String t = text == null ? "" : text.trim();
-        if (t.isBlank() || list == null) {
+        String t = text == null ? "" : text;
+        if (t.isEmpty() || list == null) {
             return null;
         }
         if (isDuplicate(list, t, null)) {
@@ -139,8 +139,8 @@ public final class PoemLibrary {
     }
 
     public static boolean edit(List<PoemItem> list, String id, String text) {
-        String t = text == null ? "" : text.trim();
-        if (t.isBlank() || list == null) {
+        String t = text == null ? "" : text;
+        if (t.isEmpty() || list == null) {
             return false;
         }
         for (int i = 0; i < list.size(); i++) {

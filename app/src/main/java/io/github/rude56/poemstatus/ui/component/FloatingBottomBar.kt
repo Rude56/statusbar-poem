@@ -26,9 +26,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -53,7 +53,6 @@ import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import io.github.rude56.poemstatus.ui.component.liquid.InnerShadow
 import io.github.rude56.poemstatus.ui.component.liquid.innerShadow
@@ -212,6 +211,7 @@ internal fun FloatingBottomBar(
     modifier: Modifier = Modifier,
     selectedIndex: () -> Int,
     onSelected: (index: Int) -> Unit,
+    onReselected: (index: Int) -> Unit,
     backdrop: Backdrop,
     tabsCount: Int,
     surface: FloatingBarSurface,
@@ -244,7 +244,9 @@ internal fun FloatingBottomBar(
         }
     }
 
-    var currentIndex by remember(selectedIndex) { mutableIntStateOf(selectedIndex()) }
+    val latestSelectedIndex by rememberUpdatedState(selectedIndex)
+    val latestOnSelected by rememberUpdatedState(onSelected)
+    val latestOnReselected by rememberUpdatedState(onReselected)
 
     class DampedDragAnimationHolder {
         var instance: DampedDragAnimation? = null
@@ -274,11 +276,16 @@ internal fun FloatingBottomBar(
                 }
                 globalTouchX in 0f..totalWidthPx
             },
+            onTap = { latestOnReselected(latestSelectedIndex()) },
             onDragStarted = {},
+            onDragCancelled = {
+                animateToValue(latestSelectedIndex().toFloat())
+                animationScope.launch { offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f)) }
+            },
             onDragStopped = {
                 val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
-                currentIndex = targetIndex
                 animateToValue(targetIndex.toFloat())
+                if (targetIndex != latestSelectedIndex()) latestOnSelected(targetIndex)
                 animationScope.launch {
                     offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f))
                 }
@@ -297,13 +304,10 @@ internal fun FloatingBottomBar(
         ).also { holder.instance = it }
     }
 
-    LaunchedEffect(selectedIndex) {
-        snapshotFlow { selectedIndex() }.collectLatest { currentIndex = it }
-    }
     LaunchedEffect(dampedDragAnimation) {
-        snapshotFlow { currentIndex }.drop(1).collectLatest { index ->
+        // Pager feedback only moves the indicator; it is never an explicit tab click.
+        snapshotFlow { latestSelectedIndex() }.collectLatest { index ->
             dampedDragAnimation.animateToValue(index.toFloat())
-            onSelected(index)
         }
     }
 

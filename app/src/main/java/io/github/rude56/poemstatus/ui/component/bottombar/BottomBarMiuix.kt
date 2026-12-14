@@ -80,9 +80,7 @@ fun BottomBarMiuix(
                             icon = item.icon,
                             label = item.label,
                             selected = mainState.selectedPage == index,
-                            onClick = {
-                                mainState.animateToPage(index)
-                            },
+                            onClick = { mainState.onTabClick(index) },
                         )
                     }
                 },
@@ -104,15 +102,14 @@ fun BottomBarMiuix(
                 modifier = Modifier.weight(1f, fill = false),
                 selectedIndex = { mainState.selectedPage },
                 onSelected = { mainState.animateToPage(it) },
+                onReselected = { mainState.onTabClick(it) },
                 backdrop = backdrop,
                 tabsCount = items.size,
                 surface = surface,
             ) {
                 items.forEachIndexed { index, item ->
                     FloatingBottomBarItem(
-                        onClick = {
-                            mainState.animateToPage(index)
-                        },
+                        onClick = { mainState.onTabClick(index) },
                         modifier = Modifier.defaultMinSize(minWidth = 76.dp),
                     ) {
                         Icon(

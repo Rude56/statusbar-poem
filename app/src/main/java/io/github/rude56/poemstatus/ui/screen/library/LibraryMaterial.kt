@@ -47,7 +47,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -58,15 +57,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.rude56.poemstatus.PoemItem
 import io.github.rude56.poemstatus.R
-import io.github.rude56.poemstatus.ui.component.material.ExpressiveSwitch
+import io.github.rude56.poemstatus.ui.component.NoWrapPoemEditor
 import io.github.rude56.poemstatus.ui.component.material.SegmentedTextField
+import io.github.rude56.poemstatus.ui.component.material.ExpressiveSwitch
 import io.github.rude56.poemstatus.ui.component.material.SegmentedItem
 import io.github.rude56.poemstatus.ui.component.material.SegmentedListItem
 import io.github.rude56.poemstatus.ui.component.bottombar.LocalMainPagerState
-import io.github.rude56.poemstatus.ui.component.material.TonalCard
-import io.github.rude56.poemstatus.ui.screen.home.ToastHolder
 import io.github.rude56.poemstatus.ui.util.MarqueeText
-import kotlinx.coroutines.delay
 
 @Composable
 fun LibraryMaterial(
@@ -78,14 +75,6 @@ fun LibraryMaterial(
 
     val listState = state.listState
     val marqueeActive = LocalMainPagerState.current.selectedPage == 1
-
-    val toast = ToastHolder.message
-    LaunchedEffect(toast) {
-        if (toast != null) {
-            delay(2500)
-            ToastHolder.clear()
-        }
-    }
 
     Scaffold(
         topBar = {
@@ -109,14 +98,6 @@ fun LibraryMaterial(
             )
         },
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-
-        snackbarHost = {
-            if (toast != null) {
-                Box(Modifier.padding(16.dp)) {
-                    ToastCard(message = toast)
-                }
-            }
-        },
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -374,6 +355,35 @@ private fun EmptyLibrary(actions: LibraryActions, bottomInnerPadding: Dp = 0.dp)
 }
 
 @Composable
+private fun LibraryNativePoemField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    accessibilityLabel: String,
+    readOnly: Boolean = false,
+    placeholder: String? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier.fillMaxWidth()
+            .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+    ) {
+        NoWrapPoemEditor(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth().height(168.dp),
+            readOnly = readOnly,
+            textColor = colors.onSurface,
+            hintColor = colors.onSurfaceVariant,
+            cursorColor = colors.primary,
+            textSize = MaterialTheme.typography.bodyMedium.fontSize,
+            placeholder = placeholder,
+            accessibilityLabel = accessibilityLabel,
+        )
+    }
+}
+
+@Composable
 private fun ImportDialog(
     state: LibraryUiState,
     actions: LibraryActions,
@@ -397,13 +407,13 @@ private fun ImportDialog(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.height(12.dp))
-                SegmentedTextField(
+                LibraryNativePoemField(
                     value = state.importText,
                     onValueChange = actions.onImportTextChange,
-                    noWrapLines = true,
-                    minLines = 5,
-                    maxLines = 7,
-                    placeholder = { Text(stringResource(R.string.poem_import_hint)) },
+                    placeholder = stringResource(R.string.poem_import_hint),
+                    accessibilityLabel = stringResource(
+                        if (state.batchMode) R.string.batch_edit_title else R.string.poem_import,
+                    ),
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -464,13 +474,11 @@ private fun ExportDialog(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.height(12.dp))
-                SegmentedTextField(
+                LibraryNativePoemField(
                     value = state.exportText,
                     onValueChange = {},
                     readOnly = true,
-                    noWrapLines = true,
-                    minLines = 5,
-                    maxLines = 7,
+                    accessibilityLabel = stringResource(R.string.poem_export),
                 )
             }
         },
@@ -485,19 +493,4 @@ private fun ExportDialog(
             }
         },
     )
-}
-
-@Composable
-private fun ToastCard(message: String, modifier: Modifier = Modifier) {
-    TonalCard(
-        modifier = modifier,
-        containerColor = MaterialTheme.colorScheme.errorContainer,
-    ) {
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onErrorContainer,
-            modifier = Modifier.padding(16.dp),
-        )
-    }
 }

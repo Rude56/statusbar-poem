@@ -13,6 +13,9 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 public final class PoemTextCodec {
+    // Bound object count as well as text size, including paste and batch-edit paths.
+    public static final int MAX_IMPORT_ROWS = 20_000;
+    public static final int MAX_IMPORT_CHARS = 8 * 1024 * 1024;
     private static final String OLD_HEADER = "# statusbar-poem:";
     private static final String ESCAPE = "\\\\";
     private static final String DISABLED = ESCAPE + '0';
@@ -53,10 +56,19 @@ public final class PoemTextCodec {
         return out.toString();
     }
 
+    /** Call off the UI thread: count the actual escaped batch representation, including separators. */
+    public static boolean fitsBatchBudget(List<PoemItem> items) {
+        int rows = 0;
+        for (PoemItem item : items) {
+            if (item != null && !item.text.isEmpty() && ++rows > MAX_IMPORT_ROWS) return false;
+        }
+        return encode(items).length() <= MAX_IMPORT_CHARS;
+    }
+
     private static int encodeRows(List<PoemItem> items, StringBuilder out) {
         int count = 0;
         for (PoemItem poem : items) {
-            if (poem == null || poem.text.isBlank()) continue;
+            if (poem == null || poem.text.isEmpty()) continue;
             for (int i = 0; i < poem.text.length(); i++) {
                 char c = poem.text.charAt(i);
                 switch (c) {
@@ -96,13 +108,17 @@ public final class PoemTextCodec {
     private static List<PoemItem> parse(String text, boolean strict) {
         List<PoemItem> out = new ArrayList<>();
         String source = text == null ? "" : text;
+        if (source.length() > MAX_IMPORT_CHARS) throw new FormatException(1, false, true);
         if (source.startsWith("\uFEFF")) source = source.substring(1);
         try (BufferedReader input = new BufferedReader(new StringReader(source))) {
             int number = 0;
             for (String line; (line = input.readLine()) != null; ) {
                 number++;
                 if (number == 1 && line.startsWith(OLD_HEADER)) throw new FormatException(number, true);
-                if (!line.isBlank()) out.add(decodeRecord(line, number, strict));
+                if (!line.isEmpty()) {
+                    if (out.size() >= MAX_IMPORT_ROWS) throw new FormatException(number, false, true);
+                    out.add(decodeRecord(line, number, strict));
+                }
             }
         } catch (IOException impossible) {
             throw new IllegalStateException(impossible);
@@ -130,7 +146,7 @@ public final class PoemTextCodec {
             i++;
         }
         String body = text.toString();
-        if (body.isBlank()) throw new FormatException(number, false);
+        if (body.isEmpty()) throw new FormatException(number, false);
         return new PoemItem("", body, enabled);
     }
 
@@ -174,11 +190,17 @@ public final class PoemTextCodec {
     public static final class FormatException extends IllegalArgumentException {
         public final int line;
         public final boolean unsupportedVersion;
+        public final boolean resourceLimit;
 
         private FormatException(int line, boolean unsupportedVersion) {
-            super("Invalid poem text at line " + line);
+            this(line, unsupportedVersion, false);
+        }
+
+        private FormatException(int line, boolean unsupportedVersion, boolean resourceLimit) {
+            super((resourceLimit ? "Poem import limit exceeded at line " : "Invalid poem text at line ") + line);
             this.line = line;
             this.unsupportedVersion = unsupportedVersion;
+            this.resourceLimit = resourceLimit;
         }
     }
 }

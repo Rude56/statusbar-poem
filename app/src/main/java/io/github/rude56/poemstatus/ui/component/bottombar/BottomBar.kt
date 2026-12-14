@@ -17,7 +17,6 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import io.github.rude56.poemstatus.ui.LocalUiMode
 import io.github.rude56.poemstatus.ui.UiMode
-import io.github.rude56.poemstatus.ui.util.TopTabScrollRegistry
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.utils.springAnimateToPage
@@ -33,13 +32,17 @@ class MainPagerState(
     var isNavigating by mutableStateOf(false)
         private set
 
+    internal val scrollTargets = TabScrollTargets()
     private var navJob: Job? = null
 
+    // A floating bar also reports selections when it follows a pager swipe.
+    fun onTabClick(index: Int) {
+        if (index == selectedPage) scrollTargets.scrollToTop(BottomBarDestination.entries[index])
+        else animateToPage(index)
+    }
+
     fun animateToPage(targetIndex: Int) {
-        if (targetIndex == selectedPage) {
-            TopTabScrollRegistry.rescroll(targetIndex, coroutineScope)
-            return
-        }
+        if (targetIndex == selectedPage) return
         navJob?.cancel()
 
         selectedPage = targetIndex

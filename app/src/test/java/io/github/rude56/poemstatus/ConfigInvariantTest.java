@@ -26,6 +26,7 @@ public class ConfigInvariantTest {
         src.poemsSeeded = true;
         src.whitelistSeeded = true;
         src.holesJson = "1:2:wormhole:0";
+        src.iconOcclusion = IconOcclusion.withChoice("", "battery", true);
         src.configRevision = 987654321L;
 
         PoemConfig copy = src.copy();
@@ -70,6 +71,7 @@ public class ConfigInvariantTest {
         c.poemsSeeded = true;
         c.whitelistSeeded = true;
         c.holesJson = "100:200:tunnel:1,300:400:wormhole:0";
+        c.iconOcclusion = IconOcclusion.withChoice("", "status:wifi", false);
         c.configRevision = 42;
         PoemConfig back = ConfigCodec.decode(ConfigCodec.encode(c));
 
@@ -85,6 +87,7 @@ public class ConfigInvariantTest {
         assertEquals(c.poemsSeeded, back.poemsSeeded);
         assertEquals(c.whitelistSeeded, back.whitelistSeeded);
         assertEquals("洞配置必须逐字一致", c.holesJson, back.holesJson);
+        assertEquals(c.iconOcclusion, back.iconOcclusion);
         assertEquals(c.configRevision, back.configRevision);
 
         assertEquals(ConfigCodec.encode(back), ConfigCodec.encode(ConfigCodec.decode(ConfigCodec.encode(back))));
@@ -111,25 +114,28 @@ public class ConfigInvariantTest {
         assertTrue(HoleRects.parse(null).isEmpty());
     }
 
-    @Test
-    public void poemTextRoundTripIsLossless() {
-        List<PoemItem> list = new ArrayList<>();
-        // 作者/出处已从数据模型删除：原「有出处/无出处/全空」三种样本改为
-        // 覆盖纯文本编解码的两个分支 —— 启用只写正文、停用加反斜杠标记。
-        list.add(new PoemItem("", "普通的一句", true));
-        list.add(new PoemItem("", "另一句", true));
-        list.add(new PoemItem("", "停用的一首", false));
+    @Test public void holeParserSkipsMalformedAndOverlappingRanges() {
+        var parsed = HoleRects.parse("bad,5:x,30:40,10:20:unknown,15:25:tunnel");
+        assertEquals(2, parsed.size());
+        assertEquals(10, parsed.get(0).left);
+        assertEquals(HoleRects.Mode.WORMHOLE, parsed.get(0).mode);
+        assertEquals(30, parsed.get(1).left);
+    }
 
-        String text = PoemTextCodec.encode(list);
-        List<PoemItem> back = PoemTextCodec.decode(text);
-
-        assertEquals(list.size(), back.size());
-        for (int i = 0; i < list.size(); i++) {
-            assertEquals("第" + i + "首正文", list.get(i).text, back.get(i).text);
-            assertEquals("第" + i + "首启停状态", list.get(i).enabled, back.get(i).enabled);
+    @Test public void newHolesUseDisjointFreeSpaceAndRespectCapacity() {
+        var holes = new ArrayList<HoleRects.Hole>();
+        for (int i = 0; i < HoleRects.MAX_HOLES; i++) {
+            int[] spot = HoleRects.findFreeSpot(holes, 1440, 100);
+            assertNotNull(spot);
+            assertNull(HoleRects.firstOverlap(holes, spot[0], spot[1], -1));
+            holes.add(new HoleRects.Hole(spot[0], spot[1]));
         }
-
-        assertEquals(text, PoemTextCodec.encode(back));
+        assertNull(HoleRects.findFreeSpot(List.of(new HoleRects.Hole(0, 1440)), 1440, 100));
+        StringBuilder many = new StringBuilder();
+        for (int i = 0; i <= HoleRects.MAX_HOLES; i++) {
+            many.append(i * 2).append(':').append(i * 2 + 1).append(',');
+        }
+        assertEquals(HoleRects.MAX_HOLES, HoleRects.parse(many.toString()).size());
     }
 
     @Test

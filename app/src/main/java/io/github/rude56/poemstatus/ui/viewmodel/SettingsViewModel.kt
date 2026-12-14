@@ -3,7 +3,6 @@ package io.github.rude56.poemstatus.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.rude56.poemstatus.AppState
-import io.github.rude56.poemstatus.HoleRects
 import io.github.rude56.poemstatus.PoemConfig
 import io.github.rude56.poemstatus.PoemLibrary
 import io.github.rude56.poemstatus.app
@@ -30,7 +29,6 @@ class SettingsViewModel(
     fun refresh() {
         viewModelScope.launch {
             val cfg = AppState.config.value
-            val holes = HoleRects.parse(cfg.holesJson)
             _uiState.update {
                 it.copy(
 
@@ -54,7 +52,7 @@ class SettingsViewModel(
                     landscapePause = cfg.landscapePause,
                     lockscreenPause = cfg.lockscreenPause,
 
-                    holeCount = holes.size,
+                    holeCount = AppState.holes.size,
                 )
             }
         }

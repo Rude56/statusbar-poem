@@ -3,5 +3,7 @@
     <color name="ic_launcher_background">#17223A</color>
     <color name="ink">#1B1F27</color>
 
-    <color name="window_background">#FFFBFE</color>
+    <color name="window_background_light">#FFFBFE</color>
+    <color name="window_background_dark">#141218</color>
+    <color name="window_background">@color/window_background_light</color>
 </resources>

@@ -29,6 +29,30 @@ public class LogDeliveryTest {
         delivery.changed(); timer.fire(); delivery.reset(false); delivery.failed(); assertNull(timer.next);
     }
 
+    @Test public void uiEvidenceIsLocalToTheRecordingAndKeepsChangesAcrossSleep() {
+        var timer = new Timer(); long[] ms = {0};
+        String label = Log.field("胶囊\n标题: \"曲目\"😀", 100);
+        assertEquals("\"胶囊\\n标题: \\\"曲目\\\"😀\"", label);
+        assertEquals("\"A…\"", Log.field("A😀BCD", 4));
+        var scene = new ArrayList<>(java.util.List.of("title=" + label, "text=12:00"));
+        var events = new ArrayList<String>();
+        var recorder = new UiSampleRecorder(timer, () -> ms[0], () -> scene, events::add);
+        recorder.request(); assertNull(timer.next);
+        recorder.setActive(true); timer.fire();
+        assertEquals(java.util.List.of("UI + title=" + label, "UI + text=12:00"), events);
+        ms[0] = 10; recorder.request(); recorder.request();
+        assertEquals(java.util.List.of(0L, 2000L, 490L), timer.delays);
+        ms[0] = 500; timer.fire(); assertEquals(2, events.size());
+        recorder.setActive(false); recorder.request(); assertNull(timer.next);
+        scene.set(1, "text=12:01"); ms[0] = 8000; recorder.setActive(true); timer.fire();
+        assertEquals(java.util.List.of("UI - text=12:00", "UI + text=12:01"), events.subList(2, 4));
+        assertTrue(recorder.latest().contains("sampledAt=+8.000s"));
+        assertTrue(recorder.latest().contains(label)); assertFalse(recorder.latest().contains("12:00"));
+        recorder.setActive(false); assertNull(timer.next);
+        var fresh = new UiSampleRecorder(timer, () -> 0L, java.util.List::of, events::add);
+        assertFalse(fresh.latest().contains(label));
+    }
+
     @Test public void aBusyTransportRetriesOnceThenSleepsUntilAnotherEvent() {
         var t = new Timer(); var d = new LogDelivery(t, () -> false);
         d.reset(true); d.changed(); t.fire(); t.fire(); assertNull(t.next);

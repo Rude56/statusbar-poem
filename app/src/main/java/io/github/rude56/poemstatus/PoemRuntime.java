@@ -32,7 +32,13 @@ final class PoemRuntime {
 
     private static final int MAX_MEASURE_CACHE = 64;
 
-    static final float BOB_AMPLITUDE_PX = 1.5f;
+    /** 浮动振幅按 dp 定义：裸像素在高密度屏上不可见、低密度屏上过大。 */
+    static final float BOB_AMPLITUDE_DP = 2.5f;
+
+    /** 实际振幅（px）：随宿主密度换算。 */
+    private float bobAmplitudePx() {
+        return BOB_AMPLITUDE_DP * statusContainer.getResources().getDisplayMetrics().density;
+    }
 
     static final float MIN_DRAW_DELTA_PX = FramePacer.MIN_DRAW_DELTA_PX;
 
@@ -53,17 +59,20 @@ final class PoemRuntime {
     private boolean forceWindowMode;
     private OverlayView overlay;
 
+    /** The selective layer stays below native content even when all switches are off. */
+    private boolean selectiveClipEnabled;
+
     View overlayView() {
         return overlay;
     }
     private ScrollPosition suspended;
 
-    private final List<HoleRects.Hole> configHoles = new ArrayList<>(2);
+    private final List<HoleRects.Hole> configHoles = new ArrayList<>(HoleRects.MAX_RENDER_HOLES);
 
     private final float[] visSegLeft =
-            new float[(HoleRects.MAX_HOLES + 1) * (HoleRects.MAX_HOLES + 1)];
+            new float[HoleRects.MAX_RENDER_SEGMENTS];
     private final float[] visSegRight =
-            new float[(HoleRects.MAX_HOLES + 1) * (HoleRects.MAX_HOLES + 1)];
+            new float[HoleRects.MAX_RENDER_SEGMENTS];
 
     private Listener listener;
     private final IntSupplier inkColor;
@@ -76,16 +85,26 @@ final class PoemRuntime {
     private long skippedFrames;
     private long totalFrameCostNs;
     void setOccludeHost(View v) {
-        if (occludeHost == v && (v == null || HolePuncher.rootAttached())) return;
+        if (occludeHost == v && (v == null || selectiveClipEnabled || HolePuncher.rootAttached())) return;
         occludeHost = v;
-        if (isRunning()) {
+        if (isRunning() && !selectiveClipEnabled) {
             bindOcclusionRoot();
             overlay.publishPosition(overlay.currentLeft);
+        } else if (selectiveClipEnabled) {
+            HolePuncher.bindRoot(null);
         }
     }
 
     void setForceWindowMode(boolean force) {
+        if (forceWindowMode == force) return;
         forceWindowMode = force;
+        if (selectiveClipEnabled) {
+            // Lockscreen backgrounds may be drawn by a sibling Scene surface. Keep the
+            // transparent poem above siblings; selected targets still clip themselves,
+            // while unselected icons are avoided by tunnel holes in the poem.
+            if (force) raiseAboveSiblings();
+            else lowerBelowSiblings();
+        }
     }
 
     boolean hostChanged(View host) {
@@ -94,11 +113,21 @@ final class PoemRuntime {
 
     boolean setStatusContainer(View host) {
         if (!hostChanged(host)) return true;
+        // Save the last displayed frame before detaching; an already paused crawl keeps its snapshot.
+        suspend();
         if (overlay != null && !detachOverlayView(overlay)) return false;
         statusContainer = host;
-        if (overlay != null) overlay.layout.hostChanged();
+        occludeHost = null;
+        if (host == null) {
+            overlay = null;
+            HolePuncher.setOverlayView(null);
+        } else if (overlay != null) overlay.layout.hostChanged();
         ViewTree.clearContentRootCache();
         return true;
+    }
+
+    void releaseIfDetached() {
+        if (statusContainer != null && !statusContainer.isAttachedToWindow()) setStatusContainer(null);
     }
 
     long frameCount() {
@@ -116,30 +145,86 @@ final class PoemRuntime {
         skippedFrames = 0;
         totalFrameCostNs = 0;
     }
-    void setHoleConfig(List<HoleRects.Hole> holes) {
-        configHoles.clear();
-        if (holes != null) {
-            for (HoleRects.Hole h : holes) {
-
-                if (h != null && h.valid() && h.enabled
-                        && configHoles.size() < HoleRects.MAX_HOLES) {
-                    configHoles.add(h);
-                }
+    /** 过滤入参：仅保留有效且启用的洞，不超过管线上限。 */
+    private static void collectValidHoles(List<HoleRects.Hole> src, List<HoleRects.Hole> dst, int limit) {
+        if (src == null) return;
+        for (HoleRects.Hole h : src) {
+            if (h != null && h.valid() && h.enabled) {
+                dst.add(h);
+                if (dst.size() == limit) break;
             }
-        }
-        HolePuncher.setHoles(configHoles);
-        pushHolesToOverlay();
-        if (isRunning()) {
-            overlay.layout.updateHoles(configHoles);
-            overlay.publishPosition(overlay.currentLeft);
         }
     }
 
-    private void pushHolesToOverlay() {
-        OverlayView o = overlay;
-        if (o != null) {
-            o.setHoles(configHoles);
+    void setHoleConfig(List<HoleRects.Hole> holes) {
+        userTunnels.clear();
+        collectValidHoles(holes, userTunnels, HoleRects.MAX_HOLES);
+        rebuildHoles();
+    }
+
+    /** Returns whether this event changed the protected screen ranges. */
+    boolean setIconTunnels(List<HoleRects.Hole> iconHoles) {
+        // Compare like with like: scanner order can differ from the sorted, merged ranges.
+        if (sameHoles(iconTunnelCache, iconHoles)) return false;
+        List<HoleRects.Hole> next = new ArrayList<>();
+        HoleRects.collectDynamicTunnels(iconHoles, next);
+        // Hole is immutable, but the caller can reuse its list on the next tick.
+        iconTunnelCache = iconHoles == null || iconHoles.isEmpty() ? List.of() : new ArrayList<>(iconHoles);
+        if (sameHoles(iconTunnels, next)) return false;
+        iconTunnels = next;
+        rebuildHoles();
+        return true;
+    }
+
+    /** Hole 不重写 equals；逐字段比对（坐标、模式、槽位、开关）。 */
+    private static boolean sameHoles(List<HoleRects.Hole> current, List<HoleRects.Hole> next) {
+        int n = next == null ? 0 : next.size();
+        if (current.size() != n) return false;
+        for (int i = 0; i < n; i++) {
+            HoleRects.Hole a = current.get(i);
+            HoleRects.Hole b = next.get(i);
+            if (a == b) continue;
+            if (a == null || b == null) return false;
+            if (a.left != b.left || a.right != b.right || a.mode != b.mode
+                    || a.slot != b.slot || a.enabled != b.enabled) return false;
         }
+        return true;
+    }
+
+    private final ArrayList<HoleRects.Hole> userTunnels = new ArrayList<>(HoleRects.MAX_HOLES);
+    private List<HoleRects.Hole> iconTunnelCache = List.of();
+    private List<HoleRects.Hole> iconTunnels = List.of();
+
+    /** 用户洞 + 图标洞合并成最终管线输入；都为空时等效清空并刷新一次。 */
+    private void rebuildHoles() {
+        combineHoles(userTunnels, iconTunnels, configHoles);
+        if (isRunning()) {
+            overlay.layout.updateHoles(configHoles);
+            overlay.publishPosition(overlay.currentLeft);
+            overlay.invalidate();
+        }
+    }
+
+    // User entries keep priority. Only the layout can tell which candidates actually intersect this host.
+    static void combineHoles(List<HoleRects.Hole> users, List<HoleRects.Hole> icons, List<HoleRects.Hole> out) {
+        out.clear();
+        out.addAll(users);
+        for (HoleRects.Hole icon : icons) {
+            boolean covered = false;
+            for (HoleRects.Hole user : users) {
+                if (covers(user, icon)) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (!covered) out.add(icon);
+        }
+    }
+
+    /** a 的范围是否完全覆盖 b（用户洞同区域时不再放图标洞）。 */
+    private static boolean covers(HoleRects.Hole a, HoleRects.Hole b) {
+        return a != null && b != null && a.valid() && b.valid()
+                && a.left <= b.left && a.right >= b.right;
     }
 
     boolean isRunning() {
@@ -161,6 +246,23 @@ final class PoemRuntime {
                 ? Math.round(100 * ScrollPosition.fraction(o.layout.width, o.layout.finishLeft, o.currentLeft)) : -1;
     }
 
+    String diagnosticGeometry() {
+        OverlayView o = overlay;
+        if (!isRunning()) return "OVERLAY running=false progress=" + diagnosticProgressPercent();
+        CrawlLayout l = o.layout;
+        return "OVERLAY running=true mode=" + (o.windowMode ? "window" : "child")
+                + " host=" + statusContainer.getClass().getSimpleName() + " size=" + l.width + "x" + l.height
+                + " origin=" + l.screenOriginX + "," + l.screenOriginY + " textPx=" + o.paint.getTextSize()
+                + " trackLeft=" + o.currentLeft + " trackRight=" + o.currentRight + " finishLeft=" + l.finishLeft
+                + " speedPx=" + o.speed + " visibleHoles=" + l.visibleHoles.size()
+                + " progress=" + diagnosticProgressPercent();
+    }
+
+    String diagnosticClip() {
+        return selectiveClipEnabled ? "backend=selective " + SelectiveClip.describe()
+                : "backend=root " + HolePuncher.describe();
+    }
+
     boolean hasSuspendedCrawl() {
         return suspended != null;
     }
@@ -171,7 +273,7 @@ final class PoemRuntime {
         o.speed = speedPx;
         o.frameIntervalNs = FramePacer.intervalNsForSpeed(speedPx);
         if (bob && !o.bobEnabled) {
-            o.bobOffsetPx = (-1f + 2f * bobRandom.nextFloat()) * BOB_AMPLITUDE_PX;
+            o.bobOffsetPx = (-1f + 2f * bobRandom.nextFloat()) * bobAmplitudePx();
         }
         o.bobEnabled = bob;
         o.baseLeft = o.currentLeft;
@@ -241,8 +343,18 @@ final class PoemRuntime {
         if (statusContainer == null || text == null || text.isEmpty()) return false;
         listener = l;
         if (!ensureOverlayAttached()) return false;
-        overlay.begin(text, speedPx, bob, statusWidth(), statusHeight(), suspended);
-        bindOcclusionRoot();
+        // 若上一首仍在跑，postFrame 会因 running 直接返回而沿用旧 startNs，
+        // 新诗首帧进度错乱甚至立即判完成；先停帧保证从头计时。
+        overlay.stopFrame();
+        overlay.begin(text, speedPx, bob, suspended);
+        // A retained child can reattach without addView or a mode change; restore its Z before publishing.
+        if (selectiveClipEnabled) {
+            HolePuncher.bindRoot(null);
+            lowerBelowSiblings();
+        } else {
+            raiseAboveSiblings();
+            bindOcclusionRoot();
+        }
         overlay.publishPosition(overlay.baseLeft);
         overlay.invalidate();
         overlay.postFrame();
@@ -254,7 +366,9 @@ final class PoemRuntime {
         View src = occludeHost;
         View candidate = null;
         if (src != null && src.isAttachedToWindow()) {
-            candidate = ViewTree.isFullBar(src) && !HolePuncher.isAncestorOfOverlay(src, overlay)
+            // A separate keyguard content root includes the carrier; do not narrow it to the status icons.
+            candidate = (src != statusContainer || ViewTree.isFullBar(src))
+                    && !HolePuncher.isAncestorOfOverlay(src, overlay)
                     ? src : ViewTree.findOccludeRoot(src);
             if (candidate == null) candidate = src;
             if (HolePuncher.isAncestorOfOverlay(candidate, overlay)) {
@@ -268,19 +382,20 @@ final class PoemRuntime {
 
     void updateOcclusion(float l, float t, float r, float b) {
         OverlayView o = overlay;
-        if (o != null && !o.windowMode && o.getParent() instanceof ViewGroup) {
-            keepOnTop((ViewGroup) o.getParent());
+        if (o == null) return;
+        if (!o.windowMode && o.getParent() instanceof ViewGroup parent) keepOnTop(parent);
+        int visible = HoleRects.visibleSegments(o.layout.visibleHoles, o.segScreen, o.segWidth,
+                o.segCount, l, r, o.layout.screenOriginX, o.layout.width, visSegLeft, visSegRight);
+        // The selected horizontal segments cover the whole bar, independently of glyph bobbing.
+        int originY = o.layout.screenOriginY;
+        float fullBottom = originY + o.layout.height;
+        if (selectiveClipEnabled) {
+            SelectiveClip.updateSegments(visSegLeft, visSegRight, visible,
+                    originY, fullBottom);
+        } else {
+            HolePuncher.updatePoemSegments(visSegLeft, visSegRight, visible,
+                    originY, fullBottom);
         }
-        final int originX = o == null ? 0 : o.layout.screenOriginX;
-        final int barW = o == null ? 0 : (o.getWidth() > 0 ? o.getWidth() : o.layout.width);
-        final int visible = HoleRects.visibleSegments(configHoles,
-                o == null ? null : o.segScreen, o == null ? null : o.segWidth,
-                o == null ? 0 : o.segCount,
-                l, r, originX, barW,
-                visSegLeft, visSegRight);
-
-        int originY = o == null ? 0 : o.layout.screenOriginY;
-        HolePuncher.updatePoemSegments(visSegLeft, visSegRight, visible, t + originY, b + originY);
     }
 
     void suspend() {
@@ -303,6 +418,34 @@ final class PoemRuntime {
 
     void restoreModules() {
         HolePuncher.bindRoot(null);
+        SelectiveClip.clear();
+        if (selectiveClipEnabled) {
+            selectiveClipEnabled = false;
+            raiseAboveSiblings();
+        }
+        setIconTunnels(List.of()); // Keep user holes, discard geometry from the previous set of icons.
+    }
+
+    void setSelectiveClipEnabled(boolean enabled) {
+        if (selectiveClipEnabled == enabled) return;
+        selectiveClipEnabled = enabled;
+        if (!enabled) {
+            SelectiveClip.clear();
+            raiseAboveSiblings();
+            if (isRunning()) bindOcclusionRoot();
+        } else {
+            HolePuncher.bindRoot(null);
+            if (forceWindowMode) raiseAboveSiblings();
+            else lowerBelowSiblings();
+        }
+        if (overlay != null && overlay.running) {
+            overlay.publishPosition(overlay.currentLeft);
+            overlay.invalidate();
+        }
+    }
+
+    boolean isSelectiveClipEnabled() {
+        return selectiveClipEnabled;
     }
 
     private void raiseAboveSiblings() {
@@ -318,18 +461,54 @@ final class PoemRuntime {
             o.bringToFront();
             g.invalidate();
         }
-        if (o.getElevation() < FORCE_ELEVATION_PX) {
+        if (forceWindowMode) {
+            float top = FORCE_ELEVATION_PX;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View sibling = g.getChildAt(i);
+                if (sibling != o) top = Math.max(top, sibling.getZ() + 1f);
+            }
+            o.setElevation(0f);
+            o.setTranslationZ(top);
+        } else if (o.getElevation() < FORCE_ELEVATION_PX) {
             o.setElevation(FORCE_ELEVATION_PX);
             o.setTranslationZ(FORCE_ELEVATION_PX);
         }
     }
 
+    private void lowerBelowSiblings() {
+        if (LockscreenLayer.aboveContent(forceWindowMode, true)) {
+            raiseAboveSiblings();
+            return;
+        }
+        OverlayView o = overlay;
+        if (o == null || !o.attached || o.windowMode) {
+            return;
+        }
+        ViewGroup g = o.getParent() instanceof ViewGroup ? (ViewGroup) o.getParent() : null;
+        if (g == null) {
+            return;
+        }
+        float bottom = 0f;
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View sibling = g.getChildAt(i);
+            if (sibling != o) bottom = Math.min(bottom, sibling.getZ());
+        }
+        // Reordering by detach/attach would stop the active crawl.
+        o.setElevation(0f);
+        o.setTranslationZ(bottom - 1f);
+    }
+
     private void keepOnTop(ViewGroup g) {
         OverlayView o = overlay;
-        if (o == null || !o.attached || o.windowMode || g == null) {
+        if (o == null || !o.attached || o.windowMode || g == null
+                || !LockscreenLayer.aboveContent(forceWindowMode, selectiveClipEnabled)) {
             return;
         }
         if (o.getParent() != g) {
+            return;
+        }
+        if (forceWindowMode) {
+            raiseAboveSiblings();
             return;
         }
         final int n = g.getChildCount();
@@ -343,25 +522,37 @@ final class PoemRuntime {
         if (overlay == null) {
             overlay = new OverlayView(statusContainer.getContext());
         }
+        // 挖洞根不能是诗句层祖先：重新挂载会改变祖先链，必须让 HolePuncher 一直持有当前实例。
+        HolePuncher.setOverlayView(overlay);
         overlay.listener = listener;
         if (!overlay.windowMode && overlay.getParent() != null
                 && overlay.getParent() != statusContainer) return false;
-        if (overlay.getParent() == null && !overlay.windowMode && !attachOverlayView(overlay)) {
-            return false;
+        boolean reattached = false;
+        if (overlay.getParent() == null && !overlay.windowMode) {
+            if (!attachOverlayView(overlay)) {
+                return false;
+            }
+            reattached = true;
+        }
+        if (reattached && !selectiveClipEnabled && occludeHost != null) {
+            // 换容器等于换祖先链：沿用旧的选择可能刚好把诗句层套进去，重选一次更稳。
+            bindOcclusionRoot();
         }
         if (!overlay.attached || !overlay.geometryReady) return false;
-        if (overlay.syncWindowBounds()) return false;
-        pushHolesToOverlay();
-        return true;
+        return !overlay.syncWindowBounds();
     }
 
     private boolean attachOverlayView(OverlayView v) {
         View parent = statusContainer;
         if (parent instanceof ViewGroup) {
             try {
-                ((ViewGroup) parent).addView(v, new ViewGroup.LayoutParams(
+                ((ViewGroup) parent).addView(v, selectiveClipEnabled ? 0 : -1, new ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                raiseAboveSiblings();
+                if (selectiveClipEnabled) {
+                    lowerBelowSiblings();
+                } else {
+                    raiseAboveSiblings();
+                }
                 Log.diag("POEM overlay attached as child of "
                         + parent.getClass().getSimpleName());
                 return true;
@@ -481,7 +672,16 @@ final class PoemRuntime {
             updated.height = h;
             updated.x = locTmp[0];
             updated.y = locTmp[1];
-            ownWindowManager.updateViewLayout(this, updated);
+            try {
+                ownWindowManager.updateViewLayout(this, updated);
+            } catch (RuntimeException e) {
+                // View 未附着或 WM 已失效时这里会抛 IllegalArgumentException；
+                // 不能让它冲出 start()/requestGeometryLayout()，交回调用方按失败重试。
+                Log.w("POEM wm updateViewLayout failed: " + e.getClass().getSimpleName());
+                geometryReady = false;
+                requestLayout();
+                return true;
+            }
             geometryReady = false;
             requestLayout();
             return true;
@@ -500,22 +700,19 @@ final class PoemRuntime {
             setFocusable(false);
         }
 
-        private final List<HoleRects.Hole> holeList = new ArrayList<>(2);
-
         final float[] segScreen = new float[HoleRects.MAX_HOLES + 1];
         final float[] segWidth = new float[HoleRects.MAX_HOLES + 1];
         private final float[] segText = new float[HoleRects.MAX_HOLES + 1];
         int segCount;
 
-        void begin(String value, int speedPx, boolean bob, int w, int h,
-                   ScrollPosition position) {
+        void begin(String value, int speedPx, boolean bob, ScrollPosition position) {
             text = value;
             speed = Math.max(PoemConfig.SPEED_MIN, speedPx);
             frameIntervalNs = FramePacer.intervalNsForSpeed(speed);
             bobEnabled = bob;
             bobOffsetPx = !bob ? 0f : position != null ? position.bobOffsetPx()
-                    : ((-1f + 2f * bobRandom.nextFloat()) * BOB_AMPLITUDE_PX);
-            updateGeometry(w, h);
+                    : ((-1f + 2f * bobRandom.nextFloat()) * bobAmplitudePx());
+            updateGeometry();
             baseLeft = layout.leftFor(position);
             currentLeft = baseLeft;
             currentRight = layout.right(baseLeft);
@@ -532,11 +729,11 @@ final class PoemRuntime {
             return new CrawlLayout.Line(PoemRuntime.this.measure(paint, value), fm.ascent, fm.descent);
         }
 
-        private boolean updateGeometry(int w, int h) {
+        private boolean updateGeometry() {
             Resources host = statusContainer.getResources();
             getLocationOnScreen(locTmp);
             return layout.update(text, host.getDisplayMetrics().density, host.getConfiguration().fontScale,
-                    w, h, locTmp[0], locTmp[1], holeList);
+                    getWidth(), statusHeight(), locTmp[0], locTmp[1], configHoles);
         }
 
         ScrollPosition position() {
@@ -631,40 +828,15 @@ final class PoemRuntime {
             currentTop = layout.top(baseline);
             currentRight = layout.right(left);
             currentBottom = layout.bottom(baseline);
-            segCount = wormholeSegmentsReady()
-                    ? HoleRects.wormholeSegments(holeList, currentLeft, currentRight,
+            segCount = layout.hasWormholes
+                    ? HoleRects.wormholeSegments(layout.visibleHoles, currentLeft, currentRight,
                             layout.screenOriginX, segScreen, segText, segWidth, segScreen.length)
                     : 0;
             if (listener != null) listener.onFrame(left, currentTop, currentRight, currentBottom);
         }
 
-        private boolean wormholeSegmentsReady() {
-            for (int i = 0; i < holeList.size(); i++) {
-                HoleRects.Hole h = holeList.get(i);
-                if (h != null && h.valid() && h.enabled && h.isWormhole()) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        void setHoles(List<HoleRects.Hole> list) {
-            holeList.clear();
-            if (list != null) {
-                for (HoleRects.Hole h : list) {
-
-                    if (h != null && h.valid() && h.enabled
-                            && holeList.size() < HoleRects.MAX_HOLES) {
-                        holeList.add(h);
-                    }
-                }
-            }
-            if (attached) {
-                invalidate();
-            }
-        }
-
         private void drawTextWithHoles(Canvas canvas) {
+            List<HoleRects.Hole> holeList = layout.visibleHoles;
             if (holeList.isEmpty()) {
                 canvas.drawText(text, currentLeft, baseline, paint);
                 return;
@@ -674,10 +846,9 @@ final class PoemRuntime {
 
             for (int i = 0; i < holeList.size(); i++) {
                 HoleRects.Hole h = holeList.get(i);
-                if (h == null || !h.valid() || !h.enabled || h.isWormhole()) {
-                    continue;
+                if (!h.isWormhole()) {
+                    canvas.clipOutRect(h.left - layout.screenOriginX, 0f, h.right - layout.screenOriginX, layout.height);
                 }
-                canvas.clipOutRect(h.left - layout.screenOriginX, 0f, h.right - layout.screenOriginX, layout.height);
             }
 
             if (segCount > 0) {
@@ -730,7 +901,7 @@ final class PoemRuntime {
             geometryReady = getWidth() > 0 && getHeight() > 0;
             if (running && geometryReady) {
                 ScrollPosition old = position();
-                boolean reflow = updateGeometry(statusWidth(), statusHeight());
+                boolean reflow = updateGeometry();
                 if (changed || reflow) HolePuncher.refreshBounds();
                 if (reflow) {
                     rebase(old); // Also publishes the new clipping band before drawing.

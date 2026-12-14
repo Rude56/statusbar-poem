@@ -55,6 +55,54 @@ class PoemImportFormTest {
     }
 
     @Test
+    fun twentyThousandCharacterBodyAndSpacesRoundTripThroughEveryImportMode() {
+        val longBody = "  " + "诗".repeat(20_000) + "  "
+        val original = listOf(
+            PoemItem("long", longBody, false),
+            PoemItem("space", " ", true),
+            PoemItem("padded", " 诗 ", true),
+        )
+        val encoded = PoemTextCodec.encode(original)
+        for (mode in ImportMode.entries) {
+            val checked = ImportDraft(encoded, mode).check() as CheckedImport.Valid
+            assertEquals(original.map { it.text }, checked.rows.map { it.text })
+            assertEquals(original.map { it.enabled }, checked.rows.map { it.enabled })
+            val change = checked.prepare(if (mode == ImportMode.BATCH) original else emptyList())
+            val saved = change.rows!!
+            assertEquals(3, change.count)
+            assertEquals(encoded, PoemTextCodec.encode(saved))
+            assertEquals(original.map { it.text }, PoemItem.listFromJson(PoemItem.listToJson(saved)).map { it.text })
+            if (mode == ImportMode.BATCH) {
+                assertEquals(original.map { it.id }, saved.map { it.id })
+            } else {
+                val duplicate = checked.prepare(original)
+                assertNull(duplicate.rows)
+                assertEquals(3, duplicate.skipped)
+                assertFalse(original.first().enabled)
+            }
+        }
+    }
+
+    @Test
+    fun whitespaceBatchSavesAPoemWhileEmptyLinesClearAndSpaceVariantsMerge() {
+        val original = listOf(PoemItem("old", "诗", false))
+        val batch = (ImportDraft(" \n\n", ImportMode.BATCH).check() as CheckedImport.Valid).prepare(original)
+        assertEquals(listOf(" "), batch.rows!!.map { it.text })
+        assertEquals(1, batch.count)
+        val clear = (ImportDraft("\n\r\n", ImportMode.BATCH).check() as CheckedImport.Valid).prepare(original)
+        assertTrue(clear.rows!!.isEmpty())
+        for (mode in listOf(ImportMode.PASTE, ImportMode.FILE)) {
+            val checked = ImportDraft("\n 诗 \n \n", mode).check() as CheckedImport.Valid
+            val merged = checked.prepare(original)
+            assertEquals(2, merged.count)
+            assertEquals(0, merged.skipped)
+            assertEquals(listOf("诗", " 诗 ", " "), merged.rows!!.map { it.text })
+            assertEquals("old", merged.rows!!.first().id)
+            assertFalse(merged.rows!!.first().enabled)
+        }
+    }
+
+    @Test
     fun editedFilesStayStrictAndAnExplicitlyEmptyBatchCanStillClearTheLibrary() {
         val checked = ImportDraft("第一首", ImportMode.FILE).check() as CheckedImport.Valid
         val origin = PoemImportForm(ImportDraft())

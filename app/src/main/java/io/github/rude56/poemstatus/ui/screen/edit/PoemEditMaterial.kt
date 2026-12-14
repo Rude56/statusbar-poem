@@ -1,5 +1,6 @@
 package io.github.rude56.poemstatus.ui.screen.edit
 
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.Arrangement
@@ -83,6 +84,7 @@ fun PoemEditMaterial(
                 },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { actions.onImeDone() }),
                 isError = state.error != null,
             )
 

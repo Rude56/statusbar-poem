@@ -1,9 +1,8 @@
 package io.github.rude56.poemstatus.ui.util
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -11,6 +10,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -23,11 +23,10 @@ private object AppIconCache {
     suspend fun load(context: Context, packageName: String): ImageBitmap? = withContext(Dispatchers.IO) {
         peek(packageName)?.let { return@withContext it }
         try {
-            val drawable = context.packageManager.getApplicationIcon(packageName)
-            val bitmap = Bitmap.createBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888)
-            drawable.setBounds(0, 0, ICON_SIZE_PX, ICON_SIZE_PX)
-            drawable.draw(Canvas(bitmap))
-            bitmap.asImageBitmap().also { cache.put(packageName, it) }
+            context.packageManager.getApplicationIcon(packageName)
+                .toBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888)
+                .asImageBitmap()
+                .also { cache.put(packageName, it) }
         } catch (_: PackageManager.NameNotFoundException) {
             null
         } catch (_: RuntimeException) {

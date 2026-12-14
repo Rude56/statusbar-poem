@@ -20,3 +20,7 @@ keystore/*.b64
 Thumbs.db
 
 debug.log
+
+# 本机采集/分析临时目录，含设备现场信息，禁止入库
+.tmp/
+build-last.log

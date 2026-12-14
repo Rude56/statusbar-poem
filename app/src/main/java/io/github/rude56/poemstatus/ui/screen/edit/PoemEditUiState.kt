@@ -15,4 +15,5 @@ data class PoemEditActions(
     val onCancel: () -> Unit,
     val onSave: () -> Unit,
     val onDelete: () -> Unit,
+    val onImeDone: () -> Unit,
 )

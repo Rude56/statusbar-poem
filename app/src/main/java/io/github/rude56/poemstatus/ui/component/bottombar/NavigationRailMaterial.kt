@@ -33,11 +33,7 @@ fun NavigationRailMaterial(modifier: Modifier = Modifier) {
             val selected = mainPagerState.selectedPage == index
             NavigationRailItem(
                 selected = selected,
-                onClick = {
-                    if (!selected) {
-                        mainPagerState.animateToPage(index)
-                    }
-                },
+                onClick = { mainPagerState.onTabClick(index) },
                 icon = {
                     Icon(
                         if (selected) destination.filledIcon else destination.outlinedIcon,

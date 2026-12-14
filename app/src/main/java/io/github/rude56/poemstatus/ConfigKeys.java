@@ -15,6 +15,7 @@ public final class ConfigKeys {
     public static final String POEMS_SEEDED = "poemsSeeded";
 
     public static final String HOLES_JSON = "holesJson";
+    public static final String ICON_OCCLUSION = "iconOcclusion";
     public static final String CONFIG_REVISION = "configRevision";
     public static final String DEBUG_LOG = "debugLog";
     public static final String DEBUG_SESSION = "debugSession";
@@ -31,6 +32,7 @@ public final class ConfigKeys {
             POEMS_JSON,
             POEMS_SEEDED,
             HOLES_JSON,
+            ICON_OCCLUSION,
             CONFIG_REVISION,
             DEBUG_LOG,
             DEBUG_SESSION,

@@ -3,8 +3,6 @@ package io.github.rude56.poemstatus.ui.screen.settings
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -14,9 +12,10 @@ import androidx.lifecycle.compose.dropUnlessResumed
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.rude56.poemstatus.ui.LocalUiMode
 import io.github.rude56.poemstatus.ui.UiMode
+import io.github.rude56.poemstatus.ui.component.bottombar.BottomBarDestination
+import io.github.rude56.poemstatus.ui.component.bottombar.TabScrollEffect
 import io.github.rude56.poemstatus.ui.navigation3.LocalNavigator
 import io.github.rude56.poemstatus.ui.navigation3.Route
-import io.github.rude56.poemstatus.ui.util.TopTabScrollRegistry
 import io.github.rude56.poemstatus.ui.viewmodel.SettingsViewModel
 
 @Composable
@@ -32,6 +31,7 @@ fun SettingsScreen(bottomInnerPadding: Dp = 0.dp) {
     val actions = SettingsScreenActions(
         onOpenAppearance = dropUnlessResumed { navigator.push(Route.Appearance) },
         onOpenHoles = dropUnlessResumed { navigator.push(Route.Holes) },
+        onOpenIconOcclusion = dropUnlessResumed { navigator.push(Route.IconOcclusion) },
         onOpenWhitelist = dropUnlessResumed { navigator.push(Route.Whitelist) },
         onSetSpeed = viewModel::setSpeed,
         onSetClock = viewModel::setClock,
@@ -44,22 +44,12 @@ fun SettingsScreen(bottomInnerPadding: Dp = 0.dp) {
     when (LocalUiMode.current) {
         UiMode.Miuix -> {
             val listState = rememberLazyListState()
-            LaunchedEffect(listState) {
-                TopTabScrollRegistry.register(2) { listState.animateScrollToItem(0) }
-            }
-            DisposableEffect(Unit) {
-                onDispose { TopTabScrollRegistry.unregister(2) }
-            }
+            TabScrollEffect(BottomBarDestination.Setting) { listState.animateScrollToItem(0) }
             SettingsMiuix(uiState, actions, bottomInnerPadding, listState)
         }
         UiMode.Material -> {
             val scrollState = rememberScrollState()
-            LaunchedEffect(scrollState) {
-                TopTabScrollRegistry.register(2) { scrollState.animateScrollTo(0) }
-            }
-            DisposableEffect(Unit) {
-                onDispose { TopTabScrollRegistry.unregister(2) }
-            }
+            TabScrollEffect(BottomBarDestination.Setting) { scrollState.animateScrollTo(0) }
             SettingsMaterial(uiState, actions, bottomInnerPadding, scrollState)
         }
     }

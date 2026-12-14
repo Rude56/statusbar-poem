@@ -1,10 +1,13 @@
 package io.github.rude56.poemstatus
 
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -30,20 +33,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
-import io.github.rude56.poemstatus.HoleRects
 import io.github.rude56.poemstatus.ui.HoleDraftHolder
 import io.github.rude56.poemstatus.ui.HoleFrameOverlay
-import io.github.rude56.poemstatus.data.repository.SettingsRepositoryImpl
 import io.github.rude56.poemstatus.ui.LocalUiMode
 import io.github.rude56.poemstatus.ui.UiMode
 import io.github.rude56.poemstatus.ui.component.bottombar.BottomBar
@@ -63,6 +66,7 @@ import io.github.rude56.poemstatus.ui.screen.appearance.AppearanceScreen
 import io.github.rude56.poemstatus.ui.screen.edit.HoleEditScreen
 import io.github.rude56.poemstatus.ui.screen.edit.PoemEditScreen
 import io.github.rude56.poemstatus.ui.screen.holes.CutoutScreen
+import io.github.rude56.poemstatus.ui.screen.settings.IconOcclusionScreen
 import io.github.rude56.poemstatus.ui.screen.home.HomeScreen
 import io.github.rude56.poemstatus.ui.screen.library.LibraryScreen
 import io.github.rude56.poemstatus.ui.screen.settings.SettingsScreen
@@ -83,20 +87,32 @@ import top.yukonga.miuix.kmp.nav.core.rememberNavSystemCornerRadius
 import top.yukonga.miuix.kmp.nav.transition.NavSwipeDirection
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+internal val LocalShowToast = staticCompositionLocalOf<(String) -> Unit> {
+    error("LocalShowToast not provided")
+}
+
 class MainActivity : ComponentActivity() {
+    private val ui by viewModels<UiPrefsViewModel>()
+    private var currentToast: Toast? = null
+
+    private fun showToast(message: String) {
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        currentToast?.cancel()
+        currentToast = Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).also { it.show() }
+    }
+
+    override fun onStop() {
+        currentToast?.cancel()
+        currentToast = null
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        SettingsRepositoryImpl.initialize(
-            getSharedPreferences("settings", MODE_PRIVATE),
-            ConfigStore.usesNewInstallDefaults(this),
-        )
-        applyWindowBackground()
+        window.setBackgroundDrawableResource(ui.state.value.prefs.appSettings.colorMode.windowBackgroundRes)
         setContent {
-            androidx.compose.runtime.LaunchedEffect(Unit) { AppState.initialize(applicationContext) }
-            if (!AppState.bootstrapped.value) return@setContent
-            val viewModel = viewModel<UiPrefsViewModel>()
-            val prefs by viewModel.state.collectAsStateWithLifecycle()
-            val uiMode = prefs.uiMode
+            val state by ui.state.collectAsStateWithLifecycle()
+            val prefs = state.prefs
             val darkMode = prefs.appSettings.colorMode.isDark ||
                 (prefs.appSettings.colorMode.isSystem && isSystemInDarkTheme())
             DisposableEffect(darkMode) {
@@ -114,6 +130,15 @@ class MainActivity : ComponentActivity() {
                 onDispose { }
             }
 
+            AppContent(state)
+        }
+    }
+
+    @Composable
+    private fun AppContent(state: UiState) {
+        if (state.ready) {
+            val prefs = state.prefs
+            val uiMode = prefs.uiMode
             val navigator = rememberNavigator()
             val systemDensity = LocalDensity.current
             val density = remember(systemDensity, prefs.pageScale) {
@@ -122,6 +147,7 @@ class MainActivity : ComponentActivity() {
 
             CompositionLocalProvider(
                 LocalNavigator provides navigator,
+                LocalShowToast provides ::showToast,
                 LocalDensity provides density,
                 LocalColorMode provides prefs.appSettings.colorMode.value,
                 LocalEnableBlur provides prefs.enableBlur,
@@ -152,8 +178,9 @@ class MainActivity : ComponentActivity() {
                                 entry<Route.Status>(swipeDismiss = swipeDismiss) { StatusScreen() }
                                 entry<Route.Appearance>(swipeDismiss = swipeDismiss) { AppearanceScreen() }
                                 entry<Route.Holes>(swipeDismiss = swipeDismiss) { CutoutScreen() }
+                                entry<Route.IconOcclusion>(swipeDismiss = swipeDismiss) { IconOcclusionScreen() }
                                 entry<Route.HoleEdit>(swipeDismiss = swipeDismiss) { key ->
-                                    HoleEditScreen(slot = (key as Route.HoleEdit).slot)
+                                    HoleEditScreen(slot = key.slot)
                                 }
 
                                 entry<Route.HoleNew>(swipeDismiss = swipeDismiss) {
@@ -162,7 +189,7 @@ class MainActivity : ComponentActivity() {
                                 entry<Route.Whitelist>(swipeDismiss = swipeDismiss) { WhitelistScreen() }
                                 entry<Route.About>(swipeDismiss = swipeDismiss) { AboutScreen() }
                                 entry<Route.PoemEdit>(swipeDismiss = swipeDismiss) { key ->
-                                    PoemEditScreen(poemId = (key as Route.PoemEdit).poemId)
+                                    PoemEditScreen(poemId = key.poemId)
                                 }
                             }
 
@@ -171,8 +198,7 @@ class MainActivity : ComponentActivity() {
                                 topRoute == Route.HoleNew
                             ) {
                                 HoleFrameOverlay(
-                                    holes = HoleRects.parse(AppState.config.value.holesJson),
-
+                                    holes = AppState.holes,
                                     draft = HoleDraftHolder.draft,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -190,9 +216,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        } else {
+            val background = colorResource(state.prefs.appSettings.colorMode.windowBackgroundRes)
+            Box(Modifier.fillMaxSize().background(background))
         }
     }
-
 }
 
 @Composable
@@ -329,24 +357,5 @@ private fun MainScreenBackHandler(
         onBackCompleted = {
             mainState.animateToPage(0)
         },
-    )
-}
-
-private fun MainActivity.applyWindowBackground() {
-    val prefs = getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
-    val colorModeValue = prefs.getInt("color_mode", 0)
-    val systemDark = (resources.configuration.uiMode and
-            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-            android.content.res.Configuration.UI_MODE_NIGHT_YES
-
-    val dark = when (colorModeValue) {
-        1, 4 -> false
-        2, 5, 6 -> true
-        else -> systemDark
-    }
-    window.setBackgroundDrawable(
-        android.graphics.drawable.ColorDrawable(
-            if (dark) 0xFF141218.toInt() else 0xFFFFFBFE.toInt(),
-        ),
     )
 }

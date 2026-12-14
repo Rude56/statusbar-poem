@@ -53,18 +53,24 @@ public final class ForegroundMonitorTest {
 
     @Test public void deactivationCancelsQueuedWorkAndDiscardsLateResultsEvenAfterWake() {
         monitor.setActive(true);
+        started.get(0).accept("before-sleep");
+        clock.advanceTo(400);
         monitor.taskChanged();
         monitor.setActive(false);
         assertTrue(clock.tasks.isEmpty());
-        monitor.taskChanged();
         clock.advanceTo(60_000);
-        assertEquals(1, started.size());
-        monitor.setActive(true);
         assertEquals(2, started.size());
-        started.get(0).accept("stale");
+        monitor.setActive(true);
+        started.get(1).accept("stale");
+        assertEquals("before-sleep", monitor.current());
+        started.get(2).accept(""); // An unresolved first query must not retain a stale match indefinitely.
         assertEquals("", monitor.current());
-        started.get(1).accept("awake");
-        assertEquals(List.of("awake"), changes);
+        clock.advanceTo(60_400);
+        monitor.taskChanged();
+        started.get(3).accept("awake");
+        assertEquals(List.of("before-sleep", "", "awake"), changes);
+        monitor.forgetCurrent();
+        assertEquals("", monitor.current());
     }
 
     @Test public void aBurstDuringQueryOrThrottleOnlyQueuesOneFollowUp() {

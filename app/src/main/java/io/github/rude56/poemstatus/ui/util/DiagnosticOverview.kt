@@ -14,6 +14,8 @@ private fun String.millis(): Long {
 private fun reasonLabel(reason: String?) = when (reason) {
     "screen-off" -> "屏幕不处于交互状态（熄屏或息屏显示）"
     "lockscreen" -> "锁屏"
+    "statusbar-hidden" -> "原生锁屏顶栏已隐藏"
+    "notification-shade" -> "锁屏通知面板已展开"
     "fullscreen" -> "全屏应用隐藏了状态栏"
     "landscape" -> "横屏"
     "whitelist" -> "命中指定暂停应用"

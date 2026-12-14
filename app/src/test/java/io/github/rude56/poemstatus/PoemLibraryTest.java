@@ -109,6 +109,76 @@ public class PoemLibraryTest {
     }
 
     @Test
+    public void spacesAreBodyContentForAddEditAndIds() {
+        List<PoemItem> list = new ArrayList<>();
+        for (String body : List.of("诗", " 诗", "诗 ", " 诗 ", " ", "  ", "\t", "\u3000")) {
+            PoemItem added = PoemLibrary.add(list, body);
+            assertNotNull(added);
+            assertEquals(body, added.text);
+            assertEquals(body.codePointCount(0, body.length()), added.charCount);
+            assertTrue(PoemLibrary.isDuplicate(list, body, null));
+            assertNull(PoemLibrary.add(list, body));
+        }
+        assertEquals(list.size(), PoemLibrary.idSet(list).size());
+        assertEquals(list.size(), PoemLibrary.enabledOnly(list).size());
+        assertNull(PoemLibrary.add(list, ""));
+        assertNull(PoemLibrary.add(list, null));
+        PoemItem first = list.get(0).withEnabled(false);
+        list.set(0, first);
+        assertFalse(PoemLibrary.edit(list, first.id, ""));
+        assertFalse(PoemLibrary.edit(list, first.id, null));
+        assertFalse(PoemLibrary.edit(list, first.id, " "));
+        assertTrue(PoemLibrary.edit(list, first.id, "  改文  "));
+        assertEquals("  改文  ", list.get(0).text);
+        assertEquals(first.id, list.get(0).id);
+        assertFalse(list.get(0).enabled);
+        assertTrue(PoemLibrary.edit(list, first.id, "   "));
+        assertEquals("   ", list.get(0).text);
+        assertEquals(first.id, list.get(0).id);
+    }
+
+    @Test
+    public void duplicateBodiesAndGeneratedIdsNormalizeOnlyLineEndings() {
+        var list = new ArrayList<>(List.of(new PoemItem("old", " 甲\r\n乙\r丙 ", false)));
+        assertTrue(PoemLibrary.isDuplicate(list, " 甲\n乙\n丙 ", null));
+        assertFalse(PoemLibrary.isDuplicate(list, "甲\n乙\n丙", null));
+        assertEquals(PoemItem.stableId(" 甲\r\n乙\r丙 "), PoemItem.stableId(" 甲\n乙\n丙 "));
+        assertFalse(PoemItem.stableId("诗").equals(PoemItem.stableId(" 诗")));
+        assertFalse(PoemItem.stableId("诗").equals(PoemItem.stableId("诗 ")));
+        assertFalse(PoemItem.stableId(" ").equals(PoemItem.stableId("  ")));
+        assertNull(PoemLibrary.add(list, " 甲\n乙\n丙 "));
+        assertNotNull(PoemLibrary.add(list, "甲\n乙\n丙"));
+        assertTrue(PoemLibrary.edit(list, "old", " 甲\n乙\n丙 "));
+        assertEquals("old", list.get(0).id);
+        assertEquals(" 甲\n乙\n丙 ", list.get(0).text);
+        assertFalse(list.get(0).enabled);
+    }
+
+    @Test
+    public void twentyThousandCharacterBodiesAndWhitespaceSurviveJsonAndReload() throws Exception {
+        String longBody = " " + "诗".repeat(20_000) + " \t";
+        var original = List.of(new PoemItem("long", longBody, false),
+                new PoemItem("space", "  ", true), new PoemItem("padded", " 诗 ", true));
+        var restored = PoemLibrary.load(true, PoemItem.listToJson(original));
+        assertEquals(original.size(), restored.size());
+        for (int i = 0; i < original.size(); i++) {
+            assertEquals(original.get(i).text, restored.get(i).text);
+            assertEquals(original.get(i).id, restored.get(i).id);
+            assertEquals(original.get(i).enabled, restored.get(i).enabled);
+            assertEquals(original.get(i).charCount, restored.get(i).charCount);
+        }
+        var added = new ArrayList<PoemItem>();
+        PoemItem item = PoemLibrary.add(added, longBody);
+        assertNotNull(item);
+        assertEquals(longBody, item.text);
+        assertEquals(20_003, item.charCount);
+        assertTrue(PoemLibrary.edit(added, item.id, longBody + " "));
+        assertEquals(longBody + " ", added.get(0).text);
+        assertEquals(item.id, added.get(0).id);
+        assertNull(PoemItem.fromJson(new org.json.JSONObject().put("text", "")));
+    }
+
+    @Test
     public void enabledOnlyFiltersDisabled() {
         List<PoemItem> list = PoemLibrary.defaults();
         list.set(0, list.get(0).withEnabled(false));

@@ -1,6 +1,7 @@
 package io.github.rude56.poemstatus.ui.theme
 
 import android.content.Context
+import androidx.annotation.ColorRes
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
@@ -8,6 +9,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamiccolor.ColorSpec
+import io.github.rude56.poemstatus.R
 import io.github.rude56.poemstatus.ui.LocalUiMode
 import io.github.rude56.poemstatus.ui.UiMode
 
@@ -28,6 +30,14 @@ enum class ColorMode(val value: Int) {
     val isDark: Boolean get() = value == 2 || value == 5 || value == 6
     val isAmoled: Boolean get() = value == 6
     val isMonet: Boolean get() = value >= 3
+
+    @get:ColorRes
+    val windowBackgroundRes: Int
+        get() = when {
+            isSystem -> R.color.window_background
+            isDark -> R.color.window_background_dark
+            else -> R.color.window_background_light
+        }
 
     fun toNonMonetMode(): Int = when (this) {
         MONET_SYSTEM -> 0

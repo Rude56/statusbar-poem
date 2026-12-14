@@ -7,6 +7,25 @@ import static org.junit.Assert.assertEquals;
 /** 锁屏时缓存的桌面 tint/appearance 不可信；锁屏颜色由采样 fallback 提供。 */
 public class TintStateLockTest {
     @Test
+    public void fallbackSamplingFollowsLockAndSignalTransitions() {
+        TintState tint = new TintState();
+        org.junit.Assert.assertTrue(tint.needsFallback());
+        tint.set(0xFF000000);
+        org.junit.Assert.assertFalse(tint.needsFallback());
+        tint.setAppearance(TintState.APPEARANCE_LIGHT_STATUS_BARS);
+        tint.setLockedMode(true);
+        org.junit.Assert.assertTrue(tint.hasSignal());
+        org.junit.Assert.assertTrue(tint.needsFallback());
+        tint.set(0xFFFFFFFF);
+        org.junit.Assert.assertTrue(tint.needsFallback());
+        assertEquals(0xFF123456, tint.colorForDraw(0xFF123456));
+        tint.setLockedMode(false);
+        org.junit.Assert.assertFalse(tint.needsFallback());
+        tint.setAppearance(0);
+        assertEquals(0xFFFFFFFF, tint.colorForDraw(0xFF123456));
+    }
+
+    @Test
     public void lockedModeIgnoresCachedTint() {
         TintState tint = new TintState();
         tint.set(0xFF000000);                       // 桌面黑字

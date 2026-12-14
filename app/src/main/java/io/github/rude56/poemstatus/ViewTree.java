@@ -60,15 +60,7 @@ final class ViewTree {
         return window;
     }
 
-    /**
-     * 这个 View 是不是「整条状态栏」尺寸：占满屏宽、只有状态栏那么高。
-     *
-     * <p>锁屏顶栏里的 status_bar_container 可能只包住右侧图标，
-     * 用它挖洞会漏掉左侧运营商文字。所以锁屏必须挖整条。
-     *
-     * <p>判据全部按运行时实测尺寸，不写死任何机型的像素值：
-     * 宽度看是否接近满屏，高度看是否在一到两倍状态栏高度之间。
-     */
+    /** 整条状态栏尺寸：满宽、高约一到两倍状态栏高；锁屏必须挖整条，status_bar_container 可能只包图标。 */
     static boolean isFullBar(View v) {
         if (v == null || v.getWidth() <= 0 || v.getHeight() <= 0) {
             return false;
@@ -133,11 +125,7 @@ final class ViewTree {
         return null;
     }
 
-    /**
-     * 状态栏高度（px）。取不到就按密度估算，不要写死某个机型的像素值。
-
-
-     */
+    /** 状态栏高度（px）；取不到按 24dp 估算，不写死机型像素。 */
     static int statusBarHeightPx(View v) {
         if (v == null) {
             return 0;
@@ -232,14 +220,7 @@ final class ViewTree {
         return null;
     }
 
-    /**
-     * 按简单类名的<b>片段</b>查找（包含即命中）。
-     *
-     * <p>不同 ROM 会给同一角色加前缀或改后缀，例如
-     * {@code KeyguardStatusBarView} / {@code KeyguardStatusBarWindowView}
-     * / {@code MiuiKeyguardStatusBarView}。精确匹配会全部落空，
-     * 用片段匹配能覆盖这些变体。
-     */
+    /** 按类名片段匹配，兼容各 ROM 的前后缀变体。 */
     static View findBySimpleNameContains(View root, String fragment) {
         return findBySimpleNameContains(root, fragment, 0);
     }
@@ -275,12 +256,7 @@ final class ViewTree {
         return null;
     }
 
-    /**
-     * 在 root 里找「顶部对齐、接近满宽、矮」的那一条 —— 状态栏的几何特征。
-     *
-     * <p>这是完全基于尺寸的兜底：类名和资源 id 全都对不上时（第三方 ROM 改名、
-     * Compose 化后没有 id 等情况），靠几何特征仍然能定位到状态栏那一条。
-     */
+    /** 纯几何兜底：顶对齐 + 近满宽 + 矮。 */
     static View findTopBand(View root) {
         if (root == null) {
             return null;

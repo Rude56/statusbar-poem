@@ -63,8 +63,7 @@ final class LogSink {
 
     private static void push(android.content.Context ctx, long epoch, String session, String foregroundSummary) {
         if (!Log.debug()) return;
-        String text = Log.snapshot().text();
-        if (!text.isEmpty() && !foregroundSummary.isEmpty()) text += "\n\n" + foregroundSummary;
+        String text = Log.snapshot().withCounters(foregroundSummary);
         var resolver = ctx.getContentResolver();
         synchronized (STATE_LOCK) {
             if (epoch != generation || !Log.debug() || !session.equals(Log.recording())
@@ -79,13 +78,13 @@ final class LogSink {
         }
     }
 
-    static void finish(String session, Log.Snapshot snapshot) {
+    static void finish(String session, Log.Snapshot snapshot, String counters) {
         var ctx = context;
         if (ctx == null) return;
         try {
             IO.execute(() -> {
                 try {
-                    send(ctx.getContentResolver(), session, snapshot.text(), true);
+                    send(ctx.getContentResolver(), session, snapshot.withCounters(counters), true);
                 } catch (RuntimeException ignored) {
                     // Export can still use the last synchronized copy.
                 }
@@ -114,7 +113,7 @@ final class LogSink {
         try {
             IO.execute(() -> {
                 Bundle data = new Bundle();
-                data.putString("text", snapshot.text() + "\n\n" + counters);
+                data.putString("text", snapshot.withCounters(counters));
                 data.putInt("count", snapshot.lines().length);
                 data.putLong("omitted", snapshot.overwritten());
                 data.putLong("processStart", android.os.Process.getStartElapsedRealtime());

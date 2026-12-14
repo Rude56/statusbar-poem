@@ -16,8 +16,13 @@ final class StatusBarWindowHooks implements StatusBarWindows.Views<View> {
 
     boolean install(ModuleMain module, ClassLoader loader, BiConsumer<StatusBarWindows.Match,View> bind,
                     Runnable unbound, Runnable exhausted) {
+        return install(module, loader, StatusBarWindows.CANDIDATES, bind, unbound, exhausted);
+    }
+
+    boolean install(ModuleMain module, ClassLoader loader, java.util.List<String> candidates,
+                    BiConsumer<StatusBarWindows.Match, View> bind, Runnable unbound, Runnable exhausted) {
         var windows = new StatusBarWindows<>(View.class, this, bind, unbound, exhausted);
-        return windows.install(loader, StatusBarWindows.CANDIDATES, (member, observer) -> after(module, member, observer));
+        return windows.install(loader, candidates, (member, observer) -> after(module, member, observer));
     }
 
     private Runnable after(ModuleMain module, Executable member, Consumer<Object> observed) {

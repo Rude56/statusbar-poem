@@ -1,10 +1,7 @@
 package io.github.rude56.poemstatus.ui.screen.library
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
@@ -30,31 +27,25 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.rude56.poemstatus.PoemItem
 import io.github.rude56.poemstatus.R
-import io.github.rude56.poemstatus.ui.component.miuix.WarningCard
 import io.github.rude56.poemstatus.ui.theme.LocalEnableFloatingBottomBar
 import io.github.rude56.poemstatus.ui.theme.LocalEnableBlur
 import io.github.rude56.poemstatus.ui.util.BlurredBar
 import io.github.rude56.poemstatus.ui.util.rememberBlurBackdrop
-import io.github.rude56.poemstatus.ui.screen.home.ToastHolder
 import io.github.rude56.poemstatus.ui.util.MarqueeText
+import io.github.rude56.poemstatus.ui.component.NoWrapPoemEditor
 import io.github.rude56.poemstatus.ui.component.bottombar.LocalMainPagerState
-import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -98,14 +89,6 @@ fun LibraryMiuix(
     val blurActive = backdrop != null
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
 
-    val toast = ToastHolder.message
-    LaunchedEffect(toast) {
-        if (toast != null) {
-            delay(2500)
-            ToastHolder.clear()
-        }
-    }
-
     Scaffold(
         topBar = {
             BlurredBar(backdrop) {
@@ -132,16 +115,6 @@ fun LibraryMiuix(
             }
         },
         popupHost = { },
-
-        snackbarHost = {
-            if (toast != null) {
-                // With a docked add button there is no page FAB to lift the snackbar.
-                val bottom = if (dockedAdd) bottomInnerPadding else 0.dp
-                Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = bottom + 8.dp)) {
-                    WarningCard(message = toast)
-                }
-            }
-        },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout)
             .only(WindowInsetsSides.Horizontal),
     ) { innerPadding ->
@@ -403,18 +376,17 @@ private fun LibraryPoemField(
 ) {
     val shape = RoundedCornerShape(12.dp)
     Box(modifier.fillMaxWidth().background(colorScheme.surfaceContainerHigh, shape).padding(12.dp)) {
-        if (value.isEmpty() && placeholder != null) {
-            Text(placeholder, color = colorScheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        // Unbounded horizontal measurement preserves hard line breaks without soft-wrapping poems.
-        // BasicTextField still manages the caret, selection and vertical scrolling within this viewport.
-        BasicTextField(
+        NoWrapPoemEditor(
             value = value,
             onValueChange = onValueChange,
-            modifier = Modifier.fillMaxSize().horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxSize(),
             readOnly = readOnly,
-            textStyle = MiuixTheme.textStyles.body1.copy(color = colorScheme.onSurface),
-            cursorBrush = SolidColor(colorScheme.primary),
+            textColor = colorScheme.onSurface,
+            hintColor = colorScheme.onSurfaceVariantSummary,
+            cursorColor = colorScheme.primary,
+            textSize = MiuixTheme.textStyles.body1.fontSize,
+            placeholder = placeholder,
+            accessibilityLabel = stringResource(if (readOnly) R.string.poem_export else R.string.poem_import),
         )
     }
 }

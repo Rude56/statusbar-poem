@@ -123,4 +123,17 @@ public class ConfigCodecTest {
         b.configRevision = 2;
         assertNotEquals(ConfigCodec.encode(a), ConfigCodec.encode(b));
     }
+
+    /** 非字符串的 iconOcclusion 一律回退空串，不能被 optString 隐式 toString 成「合法选择集」。 */
+    @Test
+    public void nonStringIconOcclusionCoercesToEmptyInsteadOfGarbageText() throws Exception {
+        var object = new JSONObject().put(ConfigKeys.ICON_OCCLUSION, new JSONObject("{\"a\":1}"));
+        assertEquals("", ConfigCodec.decodeObject(object).iconOcclusion);
+        var number = new JSONObject().put(ConfigKeys.ICON_OCCLUSION, 3);
+        assertEquals("", ConfigCodec.decodeObject(number).iconOcclusion);
+        var array = new JSONObject().put(ConfigKeys.ICON_OCCLUSION, new org.json.JSONArray());
+        assertEquals("", ConfigCodec.decodeObject(array).iconOcclusion);
+        var text = new JSONObject().put(ConfigKeys.ICON_OCCLUSION, "{\"status:wifi\":false}");
+        assertEquals("{\"status:wifi\":false}", ConfigCodec.decodeObject(text).iconOcclusion);
+    }
 }

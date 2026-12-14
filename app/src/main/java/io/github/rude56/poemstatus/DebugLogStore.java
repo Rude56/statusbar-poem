@@ -13,7 +13,8 @@ import java.util.regex.Pattern;
 /** The private spool holds at most one recording and ignores delayed pushes from old sessions. */
 public final class DebugLogStore {
     private static final Pattern SESSION = Pattern.compile("[0-9]{13}-[0-9a-f]{32}");
-    private static final int MAX_CHARS = 200_000;
+    // 500 timestamped events plus the sampler's bounded 48-row scene and counters.
+    private static final int MAX_CHARS = 224 * 1024;
     private static final Snapshot EMPTY = new Snapshot(false, "");
 
     private DebugLogStore() {}

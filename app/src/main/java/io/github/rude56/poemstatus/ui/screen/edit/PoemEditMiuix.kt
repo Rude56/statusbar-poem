@@ -2,6 +2,7 @@ package io.github.rude56.poemstatus.ui.screen.edit
 
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -99,6 +100,9 @@ fun PoemEditMiuix(
                             textHint = stringResource(R.string.poem_text_hint),
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(
+                                onDone = { actions.onImeDone() },
+                            ),
                             isError = state.error != null,
                         )
                     }

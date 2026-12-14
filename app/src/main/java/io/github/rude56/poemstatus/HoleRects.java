@@ -12,7 +12,46 @@ public final class HoleRects {
     public static final String MODE_WORMHOLE = "wormhole";
     /** 隧道 = 只遮古诗、不遮状态栏图标。 */
     public static final String MODE_TUNNEL = "tunnel";
+    /** Persisted user configuration and wormhole slot limit. */
     public static final int MAX_HOLES = 8;
+    static final int MAX_DYNAMIC_HOLES = IconOcclusion.MAX_ICONS + 1;
+    static final int MAX_RENDER_HOLES = MAX_HOLES + MAX_DYNAMIC_HOLES;
+    // Only user holes are wormholes; each of their at most nine segments can be
+    // split by every tunnel. Shared bands and scratch arrays must retain all pieces.
+    static final int MAX_RENDER_SEGMENTS = (MAX_HOLES + 1) * (MAX_RENDER_HOLES + 1);
+
+    /** Event-side normalization: capacity pressure may hide extra poem pixels,
+     * but must never discard any protected icon pixels. No frame calls this. */
+    static void collectDynamicTunnels(List<Hole> src, List<Hole> dst) {
+        dst.clear();
+        if (src == null) return;
+        for (Hole candidate : src) {
+            if (candidate == null || !candidate.valid() || !candidate.enabled) continue;
+            int left = candidate.left, right = candidate.right;
+            for (int i = 0; i < dst.size();) {
+                Hole previous = dst.get(i);
+                if (previous.left <= right && previous.right >= left) {
+                    left = Math.min(left, previous.left);
+                    right = Math.max(right, previous.right);
+                    dst.remove(i);
+                    i = 0; // Expanded union can now touch an earlier interval.
+                } else i++;
+            }
+            int at = 0;
+            while (at < dst.size() && dst.get(at).left < left) at++;
+            dst.add(at, new Hole(left, right, Mode.TUNNEL));
+            if (dst.size() > MAX_DYNAMIC_HOLES) {
+                int nearest = 0;
+                long gap = Long.MAX_VALUE;
+                for (int i = 0; i + 1 < dst.size(); i++) {
+                    long distance = (long) dst.get(i + 1).left - dst.get(i).right;
+                    if (distance < gap) { gap = distance; nearest = i; }
+                }
+                Hole first = dst.get(nearest), second = dst.remove(nearest + 1);
+                dst.set(nearest, new Hole(first.left, second.right, Mode.TUNNEL));
+            }
+        }
+    }
     private HoleRects() {
     }
     public static final class Hole {
@@ -211,22 +250,7 @@ public final class HoleRects {
     }
 
     public static boolean overlapsAny(List<Hole> holes, int left, int right, int exceptSlot) {
-        if (holes == null || right <= left) {
-            return false;
-        }
-        for (int i = 0; i < holes.size(); i++) {
-            Hole h = holes.get(i);
-            if (h == null || !h.valid() || !h.enabled) {
-                continue;
-            }
-            if (exceptSlot >= 0 && h.slot == exceptSlot) {
-                continue;
-            }
-            if (right > h.left && left < h.right) {
-                return true;
-            }
-        }
-        return false;
+        return firstOverlap(holes, left, right, exceptSlot) != null;
     }
     public static Hole firstOverlap(List<Hole> holes, int left, int right, int exceptSlot) {
         if (holes == null || right <= left) {
@@ -234,12 +258,7 @@ public final class HoleRects {
         }
         for (int i = 0; i < holes.size(); i++) {
             Hole h = holes.get(i);
-            if (h == null || !h.valid() || !h.enabled) {
-                continue;
-            }
-            if (exceptSlot >= 0 && h.slot == exceptSlot) {
-                continue;
-            }
+            if (h == null || !h.valid() || (exceptSlot >= 0 && h.slot == exceptSlot)) continue;
             if (right > h.left && left < h.right) {
                 return h;
             }

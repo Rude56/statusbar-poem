@@ -5,6 +5,7 @@ public final class Log {
     private static long lastAt;
     private static String lastMsg;
 
+    public static final String RECORDING_HEADER = "Recording started in SystemUI. format=3 ";
     static final int RING = 500;
     private static final String[] RING_BUF = new String[RING];
     private static int ringHead;
@@ -36,25 +37,21 @@ public final class Log {
         return recording;
     }
 
-    static boolean setRecording(boolean enabled, String session) {
+    static boolean setRecording(boolean enabled, String session, java.util.function.Supplier<String> counters) {
         String next = enabled && DebugLogStore.isSessionId(session) ? session : "";
         String previous = recording;
         if (previous.equals(next)) return false;
         debug = false;
-        if (!previous.isEmpty()) LogSink.finish(previous, snapshot());
+        if (!previous.isEmpty()) LogSink.finish(previous, snapshot(), counters.get());
         clearRing();
         LogSink.reset();
         if (delivery != null) delivery.reset(!next.isEmpty());
         lastMsg = null;
-        synchronized (ALLOW_LOCK) {
-            java.util.Arrays.fill(ALLOW_KEYS, null);
-            ALLOW_SEQ = 0L;
-        }
         recording = next;
         if (!next.isEmpty()) {
             startedElapsedMs = android.os.SystemClock.elapsedRealtime();
             debug = true;
-            sessionHeader = "Recording started in SystemUI. " + runtimeInfo + " " + setup.get();
+            sessionHeader = RECORDING_HEADER + runtimeInfo + " " + setup.get();
             i(sessionHeader);
         }
         return true;
@@ -73,14 +70,48 @@ public final class Log {
         ring(msg);
     }
 
-    /** 诊断日志：仅调试开关打开时输出，关闭时零开销。 */
-    public static void diag(String msg) {
-        if (!debug) {
-            return;
+    public static void diag(String msg) { i(msg); }
+
+    // UI text belongs in the requested report, not the process-wide Android log.
+    static void recordOnly(String msg) { if (debug) ring(msg); }
+
+    static long recordingElapsedMs() { return android.os.SystemClock.elapsedRealtime() - startedElapsedMs; }
+
+    static String boundedLine(String text, int limit) {
+        if (text.length() <= limit) return text;
+        int end = limit - 1;
+        if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) end--;
+        return text.substring(0, end) + "…";
+    }
+
+    /** Quote a field without letting a line break turn its contents into a timeline event. */
+    static String field(CharSequence raw, int limit) {
+        if (raw == null) return "null";
+        if (limit < 3) throw new IllegalArgumentException("field limit");
+        StringBuilder out = new StringBuilder().append('"');
+        for (int i = 0; i < raw.length();) {
+            int cp = Character.codePointAt(raw, i);
+            i += Character.charCount(cp);
+            int before = out.length();
+            switch (cp) {
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                case '"', '\\' -> out.append('\\').appendCodePoint(cp);
+                default -> {
+                    if (Character.isISOControl(cp) || cp == 0x2028 || cp == 0x2029
+                            || (cp >= 0xd800 && cp <= 0xdfff)) {
+                        out.append("\\u").append(Integer.toHexString(0x10000 | cp), 1, 5);
+                    } else out.appendCodePoint(cp);
+                }
+            }
+            if (out.length() + (i == raw.length() ? 1 : 2) > limit) {
+                out.setLength(before);
+                out.append('…');
+                break;
+            }
         }
-        android.util.Log.i(FeatureAudit.TAG, msg);
-        remember(msg);
-        ring(msg);
+        return out.append('"').toString();
     }
 
     public static void d(String msg) {
@@ -105,35 +136,12 @@ public final class Log {
         ring("W " + msg);
     }
 
-    public static boolean allow(String key, long minIntervalMs) {
-        if (!debug) {
-            return false;
-        }
-        long now = android.os.SystemClock.elapsedRealtime();
-        synchronized (ALLOW_LOCK) {
-            for (int i = 0; i < ALLOW_SLOTS; i++) {
-                if (ALLOW_KEYS[i] == key) {
-                    if (now - ALLOW_TIMES[i] < minIntervalMs) {
-                        return false;
-                    }
-                    ALLOW_TIMES[i] = now;
-                    return true;
-                }
-            }
-            int slot = (int) ((ALLOW_SEQ++) % ALLOW_SLOTS);
-            ALLOW_KEYS[slot] = key;
-            ALLOW_TIMES[slot] = now;
-            return true;
-        }
-    }
-
-    private static final int ALLOW_SLOTS = 12;
-    private static final String[] ALLOW_KEYS = new String[ALLOW_SLOTS];
-    private static final long[] ALLOW_TIMES = new long[ALLOW_SLOTS];
-    private static long ALLOW_SEQ;
-    private static final Object ALLOW_LOCK = new Object();
-
     record Snapshot(String[] lines, long overwritten, String header) {
+        String withCounters(String counters) {
+            String text = text();
+            return text.isEmpty() || counters.isEmpty() ? text : text + "\n\n" + counters;
+        }
+
         String text() {
             String body = String.join("\n", lines);
             return overwritten == 0 ? body : header + "\n较早的日志已被覆盖 / Earlier lines overwritten: "
@@ -177,9 +185,7 @@ public final class Log {
         }
         synchronized (RING_LOCK) {
             if (!debug) return;
-            long elapsedMs = android.os.SystemClock.elapsedRealtime() - startedElapsedMs;
-            RING_BUF[ringHead] = formatRelativeTime(elapsedMs) + " "
-                    + (msg.length() > 380 ? msg.substring(0, 380) : msg);
+            RING_BUF[ringHead] = formatRelativeTime(recordingElapsedMs()) + " " + boundedLine(msg, 380);
             ringHead = (ringHead + 1) % RING;
             if (ringCount < RING) {
                 ringCount++;

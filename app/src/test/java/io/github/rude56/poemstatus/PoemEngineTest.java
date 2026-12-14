@@ -105,6 +105,28 @@ public class PoemEngineTest {
     }
 
     @Test
+    public void notificationShadeClearsOcclusionAndResumesSamePoem() {
+        FakeHost host = new FakeHost();
+        PoemEngine engine = newEngine(host, enabledConfig(10), PoemLibrary.defaults());
+        ShadeState shade = new ShadeState();
+        engine.tick(false, "");
+        PoemItem poem = engine.currentPoem();
+        shade.status(2);
+        engine.tick(shade.coversPoem(true), "notification-shade");
+        assertEquals(PoemEngine.State.PAUSED, engine.state());
+        assertFalse(engine.frameCallbackActive());
+        assertEquals(1, host.suspendCount);
+        assertTrue(host.restoreCount > 0);
+        engine.tick(true, "notification-shade");
+        assertEquals(1, host.suspendCount);
+        shade.status(1);
+        engine.tick(shade.coversPoem(true), "");
+        assertEquals(PoemEngine.State.CRAWL, engine.state());
+        assertEquals(poem, engine.currentPoem());
+        assertEquals(2, host.startCount);
+    }
+
+    @Test
     public void diagnosticsCaptureFastPauseChangesAndResumedClock() {
         FakeHost host = new FakeHost();
         PoemEngine e = newEngine(host, enabledConfig(10), PoemLibrary.defaults());
@@ -231,6 +253,25 @@ public class PoemEngineTest {
         assertEquals(PoemEngine.State.PAUSED, e.state());
         e.tick(false, "");
         assertEquals(PoemEngine.State.CRAWL, e.state());
+        assertEquals(2, host.startCount);
+    }
+
+    @Test
+    public void missingIconBoundsSuspendOnceAndRecoveryKeepsCurrentPoem() {
+        FakeHost host = new FakeHost();
+        PoemEngine e = newEngine(host, enabledConfig(0), PoemLibrary.enabledOnly(PoemLibrary.defaults()));
+        e.tick(false, "");
+        PoemItem current = e.currentPoem();
+        for (int i = 0; i < 4; i++) e.tick(true, "icon-bounds-unavailable");
+        assertEquals(PoemEngine.State.PAUSED, e.state());
+        assertEquals(1, host.suspendCount);
+        assertEquals(1, host.startCount);
+        assertFalse(e.frameCallbackActive());
+        e.tick(false, "");
+        assertEquals(PoemEngine.State.CRAWL, e.state());
+        assertTrue(e.frameCallbackActive());
+        assertTrue(current == e.currentPoem());
+        assertTrue(current == host.lastPoem);
         assertEquals(2, host.startCount);
     }
 

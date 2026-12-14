@@ -24,11 +24,7 @@ fun NavigationRailMiuix(modifier: Modifier = Modifier) {
         BottomBarDestination.entries.forEachIndexed { index, destination ->
             NavigationRailItem(
                 selected = mainPagerState.selectedPage == index,
-                onClick = {
-                    if (mainPagerState.selectedPage != index) {
-                        mainPagerState.animateToPage(index)
-                    }
-                },
+                onClick = { mainPagerState.onTabClick(index) },
                 icon = destination.miuixIcon,
                 label = stringResource(destination.label),
             )

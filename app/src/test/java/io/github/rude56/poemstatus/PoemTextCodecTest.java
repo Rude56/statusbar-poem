@@ -9,6 +9,117 @@ import static org.junit.Assert.*;
 
 public class PoemTextCodecTest {
     @Test
+    public void importLimitsApplyToFilesPasteAndBatchWithoutPartialMerge() {
+        String atLimit = "诗\n".repeat(PoemTextCodec.MAX_IMPORT_ROWS);
+        assertEquals(PoemTextCodec.MAX_IMPORT_ROWS, PoemTextCodec.decodeBackup(atLimit).size());
+        for (var decode : List.<java.util.function.Function<String, List<PoemItem>>>of(
+                PoemTextCodec::decode, PoemTextCodec::decodeBackup, PoemTextCodec::decodeBatch)) {
+            var target = new ArrayList<>(PoemLibrary.defaults());
+            var before = List.copyOf(target);
+            var error = assertThrows(PoemTextCodec.FormatException.class,
+                    () -> PoemTextCodec.merge(target, decode.apply(atLimit + "多一首")));
+            assertTrue(error.resourceLimit);
+            assertEquals(PoemTextCodec.MAX_IMPORT_ROWS + 1, error.line);
+            assertEquals(before, target);
+            assertTrue(assertThrows(PoemTextCodec.FormatException.class,
+                    () -> decode.apply("a".repeat(PoemTextCodec.MAX_IMPORT_CHARS + 1))).resourceLimit);
+            String longBody = "  " + "诗".repeat(20_000) + "  ";
+            assertEquals(longBody, decode.apply(longBody).get(0).text);
+            assertEquals(PoemTextCodec.MAX_IMPORT_ROWS,
+                    decode.apply(" \n".repeat(PoemTextCodec.MAX_IMPORT_ROWS)).size());
+            assertTrue(assertThrows(PoemTextCodec.FormatException.class,
+                    () -> decode.apply(" \n".repeat(PoemTextCodec.MAX_IMPORT_ROWS) + " ")).resourceLimit);
+        }
+    }
+
+    @Test
+    public void sharedWriteBudgetIncludesEncodedSeparatorsAndRecoversAfterRejection() {
+        var maximum = List.of(new PoemItem("max", "诗".repeat(PoemTextCodec.MAX_IMPORT_CHARS - 1), true));
+        assertTrue(PoemTextCodec.fitsBatchBudget(maximum));
+        assertEquals(maximum.get(0).text, PoemTextCodec.decodeBatch(PoemTextCodec.encode(maximum)).get(0).text);
+        assertFalse(PoemTextCodec.fitsBatchBudget(List.of(
+                new PoemItem("over", "诗".repeat(PoemTextCodec.MAX_IMPORT_CHARS), true))));
+        assertFalse(PoemTextCodec.fitsBatchBudget(List.of(maximum.get(0).withEnabled(false))));
+        var rows = new ArrayList<PoemItem>();
+        for (int i = 0; i < PoemTextCodec.MAX_IMPORT_ROWS; i++) rows.add(new PoemItem("r" + i, " ", true));
+        assertTrue(PoemTextCodec.fitsBatchBudget(rows));
+        rows.add(new PoemItem("extra", " ", true));
+        assertFalse(PoemTextCodec.fitsBatchBudget(rows));
+        rows.remove(rows.size() - 1);
+        assertTrue(PoemTextCodec.fitsBatchBudget(rows));
+        var recover = List.of(new PoemItem("long", "诗".repeat(20_000), false));
+        assertTrue(PoemTextCodec.fitsBatchBudget(recover));
+        assertEquals(1, PoemTextCodec.decodeBatch(PoemTextCodec.encode(recover)).size());
+    }
+
+    @Test
+    public void blankLinesAreSkippedButWhitespaceBodiesAndDisabledWhitespaceArePreserved() {
+        String disabled = "\\\\0";
+        for (var decode : List.<java.util.function.Function<String, List<PoemItem>>>of(
+                PoemTextCodec::decode, PoemTextCodec::decodeBackup, PoemTextCodec::decodeBatch)) {
+            var rows = decode.apply("\n \n\n 诗 \n\t\n  " + disabled + "\n");
+            assertEquals(List.of(" ", " 诗 ", "\t", "  "), rows.stream().map(row -> row.text).toList());
+            assertTrue(rows.get(0).enabled);
+            assertFalse(rows.get(3).enabled);
+            var error = assertThrows(PoemTextCodec.FormatException.class, () -> decode.apply("\n" + disabled));
+            assertEquals(2, error.line);
+            assertFalse(error.resourceLimit);
+            assertTrue(decode.apply("\n\r\n").isEmpty());
+        }
+        var export = PoemTextCodec.encodeExport(List.of(new PoemItem("space", " ", true),
+                new PoemItem("disabled", "  ", false), new PoemItem("empty", "", true)));
+        assertEquals(" \n  " + disabled + "\n", export.text());
+        assertTrue(export.fileName().startsWith("古诗库-2-"));
+    }
+
+    @Test
+    public void twentyThousandCharacterBodyRoundTripsThroughExportMergeAndBatchWithIds() {
+        String longBody = " " + "诗".repeat(20_000) + "  ";
+        var original = List.of(new PoemItem("long", longBody, false),
+                new PoemItem("space", " ", true), new PoemItem("padded", " 诗 ", false),
+                new PoemItem("literal", " \t山|海｜风\\月\n尾\r ", true));
+        String encoded = PoemTextCodec.encodeExport(original).text();
+        for (var decode : List.<java.util.function.Function<String, List<PoemItem>>>of(
+                PoemTextCodec::decode, PoemTextCodec::decodeBackup, PoemTextCodec::decodeBatch)) {
+            var imported = decode.apply(encoded);
+            assertEquals(encoded, PoemTextCodec.encode(imported));
+            var target = new ArrayList<PoemItem>();
+            assertArrayEquals(new int[]{original.size(), 0}, PoemTextCodec.merge(target, imported));
+            var restored = PoemLibrary.replaceFromBatch(original, imported);
+            for (int i = 0; i < original.size(); i++) {
+                assertEquals(original.get(i).text, target.get(i).text);
+                assertEquals(original.get(i).enabled, target.get(i).enabled);
+                assertEquals(original.get(i).text, restored.get(i).text);
+                assertEquals(original.get(i).id, restored.get(i).id);
+                assertEquals(original.get(i).enabled, restored.get(i).enabled);
+            }
+            assertArrayEquals(new int[]{0, original.size()}, PoemTextCodec.merge(target, imported));
+        }
+    }
+
+    @Test
+    public void mergeAndBatchKeepSpaceVariantsDistinctAndOnlyNormalizeLineEndings() {
+        var original = List.of(new PoemItem("same", " 甲\r\n乙 ", false),
+                new PoemItem("plain", "甲\n乙", true), new PoemItem("space", " ", false));
+        var target = new ArrayList<>(original);
+        var incoming = List.of(new PoemItem("same", " 甲\n乙 ", true),
+                new PoemItem("plain", " 甲\n乙", false), new PoemItem("space", "  ", true));
+        assertArrayEquals(new int[]{2, 1}, PoemTextCodec.merge(target, incoming));
+        assertEquals(5, PoemLibrary.idSet(target).size());
+        assertEquals("same", target.get(0).id);
+        assertFalse(target.get(0).enabled);
+        assertEquals(" 甲\n乙", target.get(3).text);
+        assertEquals("  ", target.get(4).text);
+        var batch = PoemLibrary.replaceFromBatch(original, incoming);
+        assertEquals("same", batch.get(0).id);
+        assertEquals(" 甲\n乙 ", batch.get(0).text);
+        assertTrue(batch.get(0).enabled);
+        assertEquals(3, PoemLibrary.idSet(batch).size());
+        assertFalse("plain".equals(batch.get(1).id));
+        assertFalse("space".equals(batch.get(2).id));
+    }
+
+    @Test
     public void exportNameCountsRowsAndHashesTheExactUtf8Text() throws Exception {
         var poems = new ArrayList<>(List.of(new PoemItem("", "诗", true), new PoemItem("", "句", false)));
         var export = PoemTextCodec.encodeExport(poems);
@@ -125,6 +236,9 @@ public class PoemTextCodecTest {
         assertEquals(List.of("first", "second"), restored.stream().map(row -> row.id).toList());
         assertFalse(restored.get(0).enabled);
         assertTrue(restored.get(1).enabled);
-        assertTrue(PoemLibrary.replaceFromBatch(original, PoemTextCodec.decodeBatch(" \n")).isEmpty());
+        assertTrue(PoemLibrary.replaceFromBatch(original, PoemTextCodec.decodeBatch("\n")).isEmpty());
+        var spaces = PoemLibrary.replaceFromBatch(original, PoemTextCodec.decodeBatch(" \n"));
+        assertEquals(1, spaces.size());
+        assertEquals(" ", spaces.get(0).text);
     }
 }

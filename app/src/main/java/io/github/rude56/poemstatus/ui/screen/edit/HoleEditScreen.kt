@@ -31,8 +31,7 @@ fun HoleEditScreen(slot: Int?) {
     val navigator = LocalNavigator.current
     val scope = rememberCoroutineScope()
     val onDone: () -> Unit = { navigator.pop() }
-    val cfg = AppState.config.value
-    val holes = remember(cfg.holesJson) { HoleRects.parse(cfg.holesJson) }
+    val holes = AppState.holes
     val screenW = context.resources.displayMetrics.widthPixels
     val isNew = slot == null
     val initial = remember(slot, holes) { slot?.let { s -> holes.firstOrNull { it.slot == s } } }
@@ -72,8 +71,12 @@ fun HoleEditScreen(slot: Int?) {
             error = bothRequiredMsg
             return
         }
-        if (r <= l) {
+        if (l < 0 || r <= l || r > screenW) {
             error = invalidMsg
+            return
+        }
+        if (isNew && holes.size >= HoleRects.MAX_HOLES) {
+            error = resources.getString(R.string.hole_max_reached, HoleRects.MAX_HOLES)
             return
         }
 
@@ -88,21 +91,16 @@ fun HoleEditScreen(slot: Int?) {
             return
         }
         val mode = if (wormhole) HoleRects.Mode.WORMHOLE else HoleRects.Mode.TUNNEL
-        val updated = if (isNew) {
-            holes + HoleRects.Hole(l, r, mode, HoleRects.nextFreeSlot(holes))
-        } else {
-            holes.map {
-                if (it.slot == slot) HoleRects.Hole(l, r, mode, slot) else it
-            }
-        }
-        val next = cfg.copy()
+        val edited = HoleRects.Hole(l, r, mode, slotForColor, initial?.enabled ?: true)
+        val updated = if (isNew) holes + edited else holes.map { if (it.slot == slot) edited else it }
+        val next = AppState.config.value.copy()
         next.holesJson = HoleRects.encode(updated)
         AppState.persist(context, next)
         onDone()
     }
 
     fun delete() {
-        val next = cfg.copy()
+        val next = AppState.config.value.copy()
         next.holesJson = HoleRects.encode(holes.filterNot { it.slot == slot })
         AppState.persist(context, next)
         onDone()

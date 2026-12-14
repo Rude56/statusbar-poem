@@ -53,6 +53,7 @@ data class SettingsUiState(
 data class SettingsScreenActions(
     val onOpenAppearance: () -> Unit,
     val onOpenHoles: () -> Unit,
+    val onOpenIconOcclusion: () -> Unit,
     val onOpenWhitelist: () -> Unit,
     val onSetSpeed: (Int) -> Unit,
     val onSetClock: (Int) -> Unit,

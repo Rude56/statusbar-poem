@@ -1,61 +1,95 @@
 package io.github.rude56.poemstatus;
 
 import android.graphics.Canvas;
-import android.os.SystemClock;
 import android.view.View;
 
-import java.util.ArrayList;
-import java.util.List;
-
 final class HolePuncher {
-    /** 挖洞会让整条状态栏重绘，必须节流，否则等于每帧全画一遍。 */
-    private static final long INVALIDATE_INTERVAL_MS = 30L;
+    // FramePacer already limits publication. Skipping an invalidation leaves a cached, older hole.
     private static final int HOLE_PAD_PX = 2;
     private static View root;
     private static int rootLeft, rootTop, rootRight, rootBottom;
-    private static final int MAX_SEGMENTS = (HoleRects.MAX_HOLES + 1) * (HoleRects.MAX_HOLES + 1);
-    private static final int[] segLeft = new int[MAX_SEGMENTS];
-    private static final int[] segRight = new int[MAX_SEGMENTS];
-    private static int segCount;
-    private static boolean poemValid;
+    private static final int MAX_SEGMENTS = HoleRects.MAX_RENDER_SEGMENTS;
+    private static final Band band = new Band();
     private static boolean tallRoot;
     private static boolean inDraw;
     private static boolean appliedClip;
-    private static long lastInvalidateAt;
-    private static final List<HoleRects.Hole> holes = new ArrayList<>(8);
     private HolePuncher() {
     }
 
-    static void setHoles(List<HoleRects.Hole> list) {
-        holes.clear();
-        if (list != null) {
-            for (HoleRects.Hole h : list) {
+    /** Both draw hooks retain the same screen-space pixel geometry, without allocating per frame. */
+    static final class Band {
+        final int[] left = new int[MAX_SEGMENTS], right = new int[MAX_SEGMENTS];
+        int count, minX, maxX;
+        float top, bottom;
 
-                if (h != null && h.valid() && h.enabled
-                        && holes.size() < HoleRects.MAX_HOLES) {
-                    holes.add(h);
-                }
+        void set(float[] lefts, float[] rights, int n, float t, float b) {
+            count = 0;
+            if (lefts == null || rights == null || n <= 0 || b <= t) return;
+            n = Math.min(n, Math.min(lefts.length, rights.length));
+            top = t;
+            bottom = b;
+            minX = Integer.MAX_VALUE;
+            maxX = Integer.MIN_VALUE;
+            for (int i = 0; i < n && count < left.length; i++) {
+                if (rights[i] <= lefts[i]) continue;
+                left[count] = (int) Math.floor(lefts[i]);
+                right[count] = (int) Math.ceil(rights[i]);
+                minX = Math.min(minX, left[count]);
+                maxX = Math.max(maxX, right[count]);
+                count++;
             }
         }
 
-        if (root != null && poemValid) {
-            root.invalidate();
+        String describe() {
+            if (count == 0) return "segs=0";
+            StringBuilder spans = new StringBuilder();
+            for (int i = 0; i < Math.min(8, count); i++) {
+                if (i != 0) spans.append(',');
+                spans.append(left[i]).append("..").append(right[i]);
+            }
+            if (count > 8) spans.append(",…");
+            return "segs=" + count + " screenX=" + spans + " bandY=" + top + ".." + bottom;
         }
     }
-    static int holeCount() {
-        return holes.size();
-    }
+
     static String rootName() {
         View v = root;
         return v == null ? "null" : v.getClass().getSimpleName();
     }
 
+    /**
+     * 诗句层实例：任何时刻挖洞根都不能是它的祖先。
+     *
+     * <p>绑定那一刻做过同样的检查，但诗句层会被 SystemUI 摘掉再挂回新的容器，
+     * 挂回之后原来的根可能刚好成了它的祖先；那时 clipOutRect 裁掉的不只是别的 View，
+     * 还有诗句本身和它下面的背景，锁屏上留下的就是一条纯黑横带。
+     */
+    private static View overlayForGuard;
+
+    static void setOverlayView(View v) {
+        overlayForGuard = v;
+    }
+
+    /** 根已经变成诗句层祖先时立即解绑，宁可少挖一次洞也不能裁掉诗句和背景。 */
+    private static void dropAncestorRoot() {
+        View v = root;
+        if (v == null) return;
+        Log.w("POEM 挖洞根成了诗句层祖先，已解绑=" + v.getClass().getSimpleName());
+        clear();
+        root = null;
+        appliedClip = false;
+        refreshBounds();
+    }
+
     static void bindRoot(View v) {
+        if (v != null && isAncestorOfOverlay(v, overlayForGuard)) {
+            Log.w("POEM 拒绝绑定诗句层祖先为挖洞根=" + v.getClass().getSimpleName());
+            v = null;
+        }
         if (root == v) return;
         clear();
         root = v;
         appliedClip = false;
-        lastInvalidateAt = -INVALIDATE_INTERVAL_MS;
         refreshBounds();
         RootHook hk = rootHook;
         if (hk != null && v != null) {
@@ -106,57 +140,22 @@ final class HolePuncher {
     static void updatePoemSegments(float[] lefts, float[] rights, int count,
                                    float top, float bottom) {
 
-        final int prevL = dirtyL;
-        final int prevR = dirtyR;
-        final boolean hadPrev = segCount > 0;
-
-        segCount = 0;
-        poemValid = count > 0;
-        if (count <= 0 || root == null || bottom < rootTop || top > rootBottom) {
-            erasePrevious(hadPrev, prevL, prevR);
+        boolean had = band.count > 0;
+        int prevL = band.minX, prevR = band.maxX;
+        float prevTop = band.top, prevBottom = band.bottom;
+        if (root == null || bottom <= rootTop || top >= rootBottom) count = 0;
+        band.set(lefts, rights, count, top, bottom);
+        if (band.count == 0) {
+            appliedClip = false;
+            if (had) invalidateBox(prevL, prevR, prevTop, prevBottom);
             return;
         }
-        int limit = Math.min(count, segLeft.length);
-        int minL = Integer.MAX_VALUE;
-        int maxR = Integer.MIN_VALUE;
-        for (int i = 0; i < limit; i++) {
-            segLeft[i] = (int) lefts[i];
-            segRight[i] = (int) rights[i];
-            if (segLeft[i] < minL) {
-                minL = segLeft[i];
-            }
-            if (segRight[i] > maxR) {
-                maxR = segRight[i];
-            }
-        }
-        segCount = limit;
-        dirtyL = minL;
-        dirtyR = maxR;
-        bandTop = top;
-        bandBottom = bottom;
-        long now = SystemClock.uptimeMillis();
-        if (now - lastInvalidateAt < INVALIDATE_INTERVAL_MS) {
-            return;
-        }
-        lastInvalidateAt = now;
-
-        int l = hadPrev ? Math.min(minL, prevL) : minL;
-        int r = hadPrev ? Math.max(maxR, prevR) : maxR;
-        invalidateBox(l, r);
+        invalidateBox(had ? Math.min(prevL, band.minX) : band.minX,
+                had ? Math.max(prevR, band.maxX) : band.maxX,
+                had ? Math.min(prevTop, top) : top, had ? Math.max(prevBottom, bottom) : bottom);
     }
 
-    private static int dirtyL;
-    private static int dirtyR;
-    private static float bandTop;
-    private static float bandBottom;
-    private static void erasePrevious(boolean hadPrev, int l, int r) {
-        if (root == null || !hadPrev) {
-            return;
-        }
-        invalidateBox(l, r);
-        lastInvalidateAt = SystemClock.uptimeMillis();
-    }
-    private static void invalidateBox(int screenL, int screenR) {
+    private static void invalidateBox(int screenL, int screenR, float bandTop, float bandBottom) {
         View v = root;
         if (v == null) {
             return;
@@ -179,22 +178,32 @@ final class HolePuncher {
 
     static void clear() {
 
-        boolean hadClip = poemValid || segCount > 0;
-        poemValid = false;
-        segCount = 0;
-        dirtyL = 0;
-        dirtyR = 0;
+        boolean hadClip = band.count > 0;
+        band.count = 0;
+        // 裁剪已随清除失效；不复位会让 hasAppliedClip() 的诊断误报「已裁剪」。
+        appliedClip = false;
         if (hadClip && root != null) {
             root.invalidate();
         }
     }
 
     static boolean rootAttached() {
+        if (root != null && isAncestorOfOverlay(root, overlayForGuard)) {
+            dropAncestorRoot();
+            return false;
+        }
         return root != null && root.isAttachedToWindow();
     }
 
     static boolean isRootFast(View view) {
-        return view != null && view == root;
+        if (view == null || view != root) {
+            return false;
+        }
+        if (isAncestorOfOverlay(root, overlayForGuard)) {
+            dropAncestorRoot();
+            return false;
+        }
+        return true;
     }
 
     static boolean hasAppliedClip() {
@@ -202,12 +211,16 @@ final class HolePuncher {
     }
 
     static int beginClip(Canvas canvas, View view) {
-        if (canvas == null || view != root || inDraw || !poemValid || segCount <= 0) {
+        if (canvas == null || view != root || inDraw || band.count <= 0) {
             return -1;
         }
-        float top = tallRoot ? Math.max(0f, bandTop - rootTop - HOLE_PAD_PX) : 0f;
+        if (isAncestorOfOverlay(root, overlayForGuard)) {
+            dropAncestorRoot();
+            return -1;
+        }
+        float top = tallRoot ? Math.max(0f, band.top - rootTop - HOLE_PAD_PX) : 0f;
         float bottom = rootBottom - rootTop;
-        if (tallRoot) bottom = Math.min(bottom, bandBottom - rootTop + HOLE_PAD_PX);
+        if (tallRoot) bottom = Math.min(bottom, band.bottom - rootTop + HOLE_PAD_PX);
         if (bottom <= top) return -1;
 
         int saved;
@@ -217,9 +230,9 @@ final class HolePuncher {
             return -1;
         }
         try {
-            for (int i = 0; i < segCount; i++) {
-                canvas.clipOutRect(segLeft[i] - rootLeft - HOLE_PAD_PX, top,
-                        segRight[i] - rootLeft + HOLE_PAD_PX, bottom);
+            for (int i = 0; i < band.count; i++) {
+                canvas.clipOutRect(band.left[i] - rootLeft - HOLE_PAD_PX, top,
+                        band.right[i] - rootLeft + HOLE_PAD_PX, bottom);
             }
         } catch (RuntimeException e) {
             endClip(canvas, saved);
@@ -270,7 +283,6 @@ final class HolePuncher {
                 + " box=" + (rootRight - rootLeft) + "x" + (rootBottom - rootTop)
                 + " at=" + rootLeft + "," + rootTop
                 + " tall=" + tallRoot
-                + " segs=" + segCount
-                + " valid=" + poemValid;
+                + " valid=" + (band.count > 0) + " applied=" + appliedClip + " " + band.describe();
     }
 }
