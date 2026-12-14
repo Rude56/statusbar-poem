@@ -60,7 +60,7 @@ public class ArchitectureGuardTest {
         }
         assertTrue(method(clip, "void invalidateViews(").contains("getLocationOnScreen("));
         String both = method(method(clip, "void invalidateRange("), "if (had && valid)");
-        assertTrue(both.contains("invalidateBand(Math.min(prevLeft, left), Math.max(prevRight, right))"));
+        assertTrue(both.contains("invalidateBand(Math.min(prevLeft, left), Math.max(prevRight, right), top, bottom)"));
         assertTrue(both.contains("return;"));
         assertFalse("No allocation, logging or tree search in frame callbacks",
                 Pattern.compile("\\b(new\\s+|Log\\.|ViewTree\\.|findViewById\\s*\\()").matcher(hot).find());
