@@ -1,13 +1,10 @@
 package io.github.rude56.poemstatus;
 
 import org.junit.Test;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import static org.junit.Assert.*;
 
 /** Source architecture guards only; Android layout/IME behavior still requires device tests. */
 public class NoWrapPoemEditorGuardTest {
-    private static final Path SRC = Path.of("src/main/java/io/github/rude56/poemstatus");
 
     @Test public void nativeViewportPreservesMultilineTextInsteadOfSingleLineTransformation() throws Exception {
         String editor = source("ui/component/NoWrapPoemEditor.kt");
@@ -51,7 +48,7 @@ public class NoWrapPoemEditorGuardTest {
         }
     }
 
-    private static String source(String name) throws Exception {
-        return Files.readString(SRC.resolve(name));
+    private static String source(String name) {
+        return SourceContracts.source(name);
     }
 }

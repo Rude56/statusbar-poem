@@ -30,7 +30,7 @@ public final class ConfigProvider extends ContentProvider {
         return PLAYBACK.state();
     }
 
-    public static StateFlow<java.util.List<String>> scannedIcons() { return PLAYBACK.icons(); }
+    public static StateFlow<IconInventoryReport> scannedIcons() { return PLAYBACK.icons(); }
 
     @Override
     public boolean onCreate() {
@@ -58,11 +58,17 @@ public final class ConfigProvider extends ContentProvider {
                 var cleaned = raw == null ? null : IconOcclusion.cleanInventory(raw);
                 Context ctx = getContext();
                 if (cleaned != null && ctx != null) {
-                    // 扫描到的类型立即并入持久目录，这样图标消失后设置页仍然保留选项。
-                    // 走 ConfigStore 的原子合并入口，与设置页的合并不会互相覆盖。
+                    // Partial reports only add known types; saved historical choices are retained.
                     ConfigStore.mergeIconCatalog(ctx, cleaned);
                 }
-                PLAYBACK.updateIcons(session, cleaned);
+                IconInventoryReport report = cleaned == null ? null : new IconInventoryReport(
+                        cleaned,
+                        !extras.containsKey(IconOcclusion.COMPLETE)
+                                || extras.getBoolean(IconOcclusion.COMPLETE, true),
+                        Math.min(StatusIconScanner.MAX_REPORTED_VISITED,
+                                Math.max(0, extras.getInt(IconOcclusion.VISITED_VIEWS, 0))),
+                        extras.getString(IconOcclusion.TRUNCATION_REASON, ""));
+                PLAYBACK.updateIcons(session, report);
             }
         } catch (RuntimeException ignored) {
             // Ignore malformed reports.

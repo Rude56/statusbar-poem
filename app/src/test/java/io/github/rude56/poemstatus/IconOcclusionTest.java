@@ -72,6 +72,20 @@ public class IconOcclusionTest {
                         "notification:com.example", "unsupported:compose")));
     }
 
+    @Test public void inventoryCleaningReportsOnlyRealOutputTruncation() {
+        var exact = new java.util.ArrayList<String>();
+        for (int i = 0; i < IconOcclusion.MAX_ICONS; i++) exact.add("status:icon" + i);
+        var complete = IconOcclusion.cleanInventoryDetailed(exact);
+        assertFalse(complete.truncated());
+        assertEquals(IconOcclusion.MAX_ICONS, complete.keys().size());
+
+        exact.add("status:overflow");
+        var partial = IconOcclusion.cleanInventoryDetailed(exact);
+        assertTrue(partial.truncated());
+        assertEquals(IconOcclusion.MAX_ICONS, partial.keys().size());
+        assertFalse(partial.keys().contains("status:overflow"));
+    }
+
     @Test public void catalogAlwaysShowsEveryTypeIncludingBatteryAndIsland() {
         var keys = IconOcclusion.displayCatalog("", List.of("status:android", "notification:com.example"));
         assertTrue(keys.contains("clock"));

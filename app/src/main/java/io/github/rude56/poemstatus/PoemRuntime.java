@@ -843,32 +843,34 @@ final class PoemRuntime {
             }
 
             final int saveCount = canvas.save();
-
-            for (int i = 0; i < holeList.size(); i++) {
-                HoleRects.Hole h = holeList.get(i);
-                if (!h.isWormhole()) {
-                    canvas.clipOutRect(h.left - layout.screenOriginX, 0f, h.right - layout.screenOriginX, layout.height);
-                }
-            }
-
-            if (segCount > 0) {
-                for (int i = 0; i < segCount; i++) {
-                    float w = segWidth[i];
-                    if (w <= 0f) {
-                        continue;
+            try {
+                for (int i = 0; i < holeList.size(); i++) {
+                    HoleRects.Hole h = holeList.get(i);
+                    if (!h.isWormhole()) {
+                        canvas.clipOutRect(h.left - layout.screenOriginX, 0f,
+                                h.right - layout.screenOriginX, layout.height);
                     }
-                    canvas.save();
-                    canvas.clipRect(segScreen[i], 0f, segScreen[i] + w, layout.height);
-                    canvas.translate(segScreen[i] - segText[i], 0f);
-                    canvas.drawText(text, currentLeft, baseline, paint);
-                    canvas.restore();
                 }
-            } else {
 
-                canvas.drawText(text, currentLeft, baseline, paint);
+                if (segCount > 0) {
+                    for (int i = 0; i < segCount; i++) {
+                        float w = segWidth[i];
+                        if (w <= 0f) continue;
+                        int segmentSaveCount = canvas.save();
+                        try {
+                            canvas.clipRect(segScreen[i], 0f, segScreen[i] + w, layout.height);
+                            canvas.translate(segScreen[i] - segText[i], 0f);
+                            canvas.drawText(text, currentLeft, baseline, paint);
+                        } finally {
+                            canvas.restoreToCount(segmentSaveCount);
+                        }
+                    }
+                } else {
+                    canvas.drawText(text, currentLeft, baseline, paint);
+                }
+            } finally {
+                canvas.restoreToCount(saveCount);
             }
-
-            canvas.restoreToCount(saveCount);
         }
 
         @Override

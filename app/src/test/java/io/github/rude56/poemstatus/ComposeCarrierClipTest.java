@@ -2,27 +2,15 @@ package io.github.rude56.poemstatus;
 
 import org.junit.Test;
 
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-
 import static org.junit.Assert.*;
 
 public class ComposeCarrierClipTest {
-    private static String source() throws Exception {
-        return Files.readString(Path.of("src/main/java/io/github/rude56/poemstatus/ComposeCarrierClip.java"),
-                StandardCharsets.UTF_8);
+    private static String source() {
+        return SourceContracts.source("ComposeCarrierClip.java");
     }
 
     private static String body(String source, String signature) {
-        int start = source.indexOf(signature);
-        assertTrue("Missing " + signature, start >= 0);
-        int open = source.indexOf('{', start), depth = 1, end = open + 1;
-        for (; depth > 0 && end < source.length(); end++) {
-            if (source.charAt(end) == '{') depth++;
-            if (source.charAt(end) == '}') depth--;
-        }
-        return source.substring(open + 1, end - 1);
+        return SourceContracts.body(source, signature);
     }
 
     @Test public void affineSamplesPreserveRotationScaleAndTranslation() {

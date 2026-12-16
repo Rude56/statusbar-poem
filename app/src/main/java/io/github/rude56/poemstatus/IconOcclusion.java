@@ -14,6 +14,9 @@ public final class IconOcclusion {
     static final int MAX_ICONS = 128;
     static final String METHOD = "poem_report_status_icons";
     static final String ICONS = "icons";
+    static final String COMPLETE = "complete";
+    static final String VISITED_VIEWS = "visitedViews";
+    static final String TRUNCATION_REASON = "truncationReason";
     /** 所有通知图标合并为一个分组开关，避免按应用/通知 ID 生成大量不稳定条目。 */
     static final String NOTIFICATION = "notification";
     private static final String UNSUPPORTED = "unsupported:";
@@ -185,13 +188,26 @@ public final class IconOcclusion {
         return new JSONObject();
     }
 
+    record CleanInventory(List<String> keys, boolean truncated) {}
+
     static List<String> cleanInventory(List<String> raw) {
+        return cleanInventoryDetailed(raw).keys();
+    }
+
+    static CleanInventory cleanInventoryDetailed(List<String> raw) {
         var keys = new TreeSet<String>();
-        for (String key : raw) {
-            if (keys.size() == MAX_ICONS) break;
-            if (validKey(key)) keys.add(key);
+        if (raw != null) for (String key : raw) if (validKey(key)) keys.add(key);
+        boolean truncated = keys.size() > MAX_ICONS;
+        if (truncated) {
+            // Keep the first MAX_ICONS in sorted order without Stream.toList (API 34 / desugaring).
+            var capped = new TreeSet<String>();
+            for (String key : keys) {
+                if (capped.size() == MAX_ICONS) break;
+                capped.add(key);
+            }
+            keys = capped;
         }
-        return List.copyOf(keys);
+        return new CleanInventory(List.copyOf(keys), truncated);
     }
 
     static String unsupported(String key) {

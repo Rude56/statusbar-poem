@@ -240,6 +240,7 @@
     <string name="icon_occlusion_title">图标遮挡</string>
     <string name="icon_occlusion_waiting">正在读取系统界面状态栏；锁屏、解锁后都会自动识别。</string>
     <string name="icon_occlusion_empty">尚未扫描到固定列表以外的图标。</string>
+    <string name="icon_occlusion_partial">系统状态栏视图树较复杂，本次扫描未完成；未列出的图标可能尚未识别。</string>
     <string name="icon_occlusion_clock">时间</string>
     <string name="icon_occlusion_battery">电量</string>
     <string name="icon_occlusion_island">灵动岛</string>

@@ -12,26 +12,11 @@ import static org.junit.Assert.assertTrue;
 /** Shared geometry behavior plus Android/SystemUI draw-hook integration contracts. */
 public class SelectiveClipTest {
     private static String bodyOf(String text, String signature) {
-        int idx = text.indexOf(signature);
-        if (idx < 0) throw new AssertionError("signature not found: " + signature);
-        int open = text.indexOf('{', idx);
-        int depth = 0;
-        for (int i = open; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c == '{') depth++;
-            else if (c == '}') {
-                depth--;
-                if (depth == 0) return text.substring(open + 1, i);
-            }
-        }
-        throw new AssertionError("unbalanced signature: " + signature);
+        return SourceContracts.body(text, signature);
     }
 
-
-    private static String source(String name) throws java.io.IOException {
-        return new String(java.nio.file.Files.readAllBytes(
-                java.nio.file.Paths.get("src/main/java/io/github/rude56/poemstatus/" + name)),
-                java.nio.charset.StandardCharsets.UTF_8);
+    private static String source(String name) {
+        return SourceContracts.code(SourceContracts.source(name));
     }
 
 
@@ -50,7 +35,7 @@ public class SelectiveClipTest {
         assertTrue(clear.contains("setTargets(List.of())"));
         assertTrue(clear.contains("selectComposeBattery(null)"));
         assertTrue(clear.contains("carrier.clear()"));
-        assertTrue(bodyOf(source("SystemUiController.java"), "private void clearIconScan()")
+        assertTrue(bodyOf(source("SystemUiController.java"), "private void clearIconVisualState()")
                 .contains("SelectiveClip.resetCarriers()"));
     }
 
@@ -74,6 +59,15 @@ public class SelectiveClipTest {
         assertTrue(begin.contains("clipOutRect"));
         String end = bodyOf(text, "static void endClip(");
         assertTrue(end.contains("restoreToCount"));
+    }
+
+    @Test
+    public void textDrawingRestoresOuterAndSegmentCanvasOnFailure() throws Exception {
+        String draw = bodyOf(source("PoemRuntime.java"), "private void drawTextWithHoles(");
+        assertTrue(draw.matches("(?s).*int saveCount = canvas.save\\(\\);\\s*try \\{.*"));
+        assertTrue(draw.contains("finally {\n                canvas.restoreToCount(saveCount);"));
+        assertTrue(draw.contains("int segmentSaveCount = canvas.save();"));
+        assertTrue(draw.contains("finally {\n                            canvas.restoreToCount(segmentSaveCount);"));
     }
 
     @Test
@@ -139,9 +133,11 @@ public class SelectiveClipTest {
     @Test
     public void refreshScansOutsideOfAnimationFrameAndKeepsEmptySelectionSelective() throws Exception {
         String ctl = source("SystemUiController.java");
-        String refresh = bodyOf(ctl, "private void refreshIconInventory(");
-        assertTrue(refresh.contains("iconScanner.scan(root"));
-        assertFalse(bodyOf(ctl, "public void onFrame(").contains("refreshIconInventory"));
+        String tracker = source("IconInventoryTracker.java");
+        assertTrue(bodyOf(tracker, "void refresh(View root)").contains("scanner.scan(root"));
+        assertTrue("扫描必须在播放 tick 里发起", bodyOf(ctl, "private void tickInner()")
+                .contains("iconInventory.refresh(iconRoot)"));
+        assertFalse(bodyOf(ctl, "public void onFrame(").contains("iconInventory.refresh("));
         String apply = bodyOf(ctl, "private void refreshSelectiveTargets(");
         assertTrue(apply.contains("iconChoices.length() > 0"));
         assertFalse(apply.contains("!selected.isEmpty()"));
@@ -152,19 +148,21 @@ public class SelectiveClipTest {
     @Test
     public void iconScanIsSkippedWhilePausedAndDebouncedOnLayout() throws Exception {
         String ctl = source("SystemUiController.java");
-        String refresh = bodyOf(ctl, "private void refreshIconInventory(");
+        String tracker = source("IconInventoryTracker.java");
+        String refresh = bodyOf(tracker, "void refresh(View root)");
         String tick = bodyOf(ctl, "private void tickInner()");
-        String beforeScan = tick.substring(0, tick.indexOf("refreshIconInventory("));
+        String beforeScan = tick.substring(0, tick.indexOf("iconInventory.refresh("));
         assertTrue("暂停态必须先于扫描返回", bodyOf(beforeScan, "if (primaryPause != null)").contains("return;"));
         assertTrue(bodyOf(beforeScan, "if (reason != null)").contains("return;"));
         assertTrue(beforeScan.contains("screen.primaryPauseReason("));
         assertTrue(beforeScan.contains("pauseReason(container)"));
         assertTrue("节流未到期必须补排到期 tick，防抖后的扫描不能依赖下一次心跳",
-                refresh.contains("scheduleTick(nextIconScanAt - now)"));
-        String listener = bodyOf(ctl, "private final View.OnLayoutChangeListener iconLayoutListener =");
+                refresh.contains("scheduleTick.accept(nextScanAt - now)"));
+        String layout = bodyOf(tracker, "private void onLayoutChanged()");
         assertFalse("布局监听不得清零节流（会变成每帧一次全树扫描）",
-                listener.contains("nextIconScanAt = 0"));
-        assertTrue("布局防抖必须有最小间隔常量", ctl.contains("ICON_LAYOUT_DEBOUNCE_MS"));
+                layout.contains("nextScanAt = 0"));
+        assertTrue("布局防抖必须有最小间隔常量", layout.contains("LAYOUT_DEBOUNCE_MS"));
+        assertTrue("扫描节流间隔须独立于布局防抖", refresh.contains("SCAN_INTERVAL_MS"));
         String gate = bodyOf(ctl, "private String pauseReason(");
         assertTrue("扫描暂停判据须读取窗口上下文的全屏状态", gate.contains("FullscreenWatcher.statusBarHidden(host == null ? null : host.getContext())"));
         assertTrue(gate.contains("lockBar.hidden()") && gate.contains("shade.coversPoem("));
@@ -178,12 +176,17 @@ public class SelectiveClipTest {
         String tick = bodyOf(ctl, "private void tickInner()");
         assertTrue(bodyOf(tick, "if (primaryPause != null)").contains("clearIconScan()"));
         assertTrue(bodyOf(tick, "if (reason != null)").contains("clearIconScan()"));
+        String tracker = source("IconInventoryTracker.java");
         String clearScan = bodyOf(ctl, "private void clearIconScan()");
-        assertTrue("暂停分支必须清 SelectiveClip 残留", clearScan.contains("SelectiveClip.clear()"));
-        assertTrue("暂停分支必须清图标隧道残留", clearScan.contains("runtime.setIconTunnels(List.of())"));
-        assertTrue("清理扫描必须摘掉布局监听", clearScan.contains("unwatchIconLayout()"));
-        String watch = bodyOf(ctl, "private void watchIconLayout(View root)");
-        assertTrue("换根也要先摘旧监听", watch.contains("unwatchIconLayout()"));
+        String visual = bodyOf(ctl, "private void clearIconVisualState()");
+        assertTrue("清理扫描必须委派给跟踪器", clearScan.contains("iconInventory.clear()"));
+        assertTrue("暂停分支必须清 SelectiveClip 残留", visual.contains("SelectiveClip.clear()"));
+        assertTrue("暂停分支必须清图标隧道残留", visual.contains("runtime.setIconTunnels(List.of())"));
+        String clear = bodyOf(tracker, "void clear()");
+        assertTrue("清理扫描必须摘掉布局监听", clear.contains("unwatch()"));
+        assertTrue("清理扫描必须撤销实时报告", clear.contains("reportChanged.accept(null)"));
+        String watch = bodyOf(tracker, "private void watch(View root)");
+        assertTrue("换根也要先摘旧监听", watch.contains("unwatch()"));
     }
 
     /** 隧道重建要有等值去重；窗口更新与诊断状态不得静默失真。 */
@@ -303,7 +306,7 @@ public class SelectiveClipTest {
     @Test
     public void drawHookStillPreservesLegacyPath() throws Exception {
         String ctl = source("SystemUiController.java");
-        String hook = bodyOf(ctl, "private boolean hookDrawMethod(");
+        String hook = bodyOf(source("DrawHookInstaller.java"), "private boolean hookDrawMethod(");
         assertTrue(hook.contains("SelectiveClip.isTarget(view)"));
         assertTrue(hook.contains("HolePuncher.isRootFast(view)"));
         assertTrue(hook.contains("HolePuncher.beginClip(canvas, view)"));
@@ -329,7 +332,7 @@ public class SelectiveClipTest {
                 && unavailable.contains("return;"));
         assertTrue(bodyOf(ctl, "private void refreshSelectiveTargets(").contains("screen.locked() ? checkedBatteryTunnel"));
         assertTrue(bodyOf(bodyOf(ctl, "private void tick()"), "finally").contains("checkedBatteryTunnel = null"));
-        assertTrue(bodyOf(ctl, "private void clearIconScan()").contains("checkedBatteryTunnel = null"));
+        assertTrue(bodyOf(ctl, "private void clearIconVisualState()").contains("checkedBatteryTunnel = null"));
     }
 
     @Test public void bothCarriersReceiveBandChangesAndCanBeRetiredAndReplaced() {

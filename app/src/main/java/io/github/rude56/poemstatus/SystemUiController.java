@@ -12,7 +12,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
-import android.view.ViewGroup;
 
 import java.lang.ref.WeakReference;
 import java.util.List;
@@ -42,22 +41,9 @@ final class SystemUiController {
     private final PoemRuntime runtime = new PoemRuntime(colorSampler::colorForDraw);
     private final FeatureGuard guard = new FeatureGuard();
     private final FeatureGuard selectiveGuard = new FeatureGuard();
-    private final StatusIconScanner iconScanner = new StatusIconScanner();
-    private List<String> lastIconInventory;
+    private final DrawHookInstaller drawHookInstaller;
+    private final IconInventoryTracker iconInventory;
     private org.json.JSONObject iconChoices = IconOcclusion.read("");
-    private StatusIconScanner.Scan iconScan;
-    private long nextIconScanAt;
-    private WeakReference<View> iconLayoutWatch = new WeakReference<>(null);
-    /** 布局事件触发的重扫最小间隔：解锁动画等布局风暴期间最多每 300ms 扫一次。 */
-    private static final long ICON_LAYOUT_DEBOUNCE_MS = 300L;
-    private final View.OnLayoutChangeListener iconLayoutListener =
-            (v, l, t, r, b, ol, ot, or, ob) -> {
-                // 布局风暴（解锁动画等）会高频触发；只把可扫时刻提前到最多 300ms 后，
-                // 到期 tick 由 refreshIconInventory 的节流分支补排，不依赖心跳。
-                long earliest = SystemClock.uptimeMillis() + ICON_LAYOUT_DEBOUNCE_MS;
-                if (nextIconScanAt > earliest) nextIconScanAt = earliest;
-                markDirty();
-            };
     private WeakReference<View> statusRef = new WeakReference<>(null);
     private WeakReference<View> lockRef = new WeakReference<>(null); // lifecycle hint, never the chosen mount
     private WeakReference<View> lockMount = new WeakReference<>(null);
@@ -210,6 +196,10 @@ final class SystemUiController {
 
     private SystemUiController(ModuleMain module) {
         this.module = module;
+        this.drawHookInstaller = new DrawHookInstaller(module);
+        this.iconInventory = new IconInventoryTracker(drawHookInstaller::hookIconDraw,
+                report -> playbackStatus.reportIcons(context, report),
+                this::markDirty, this::clearIconVisualState, this::scheduleTick);
         Log.attachDelivery(new LogDelivery(mainTimer, () -> LogSink.flushIfDebug(diagnosticCounters())),
                 () -> "window=" + (windowMatch == null ? "unknown" : windowMatch.describe())
                         + " configWatch=" + (configObserverFailed ? "poll" : "observer")
@@ -295,7 +285,7 @@ final class SystemUiController {
                     handler.post(() -> {
                         if (windowsExhausted) return;
                         dynamicBarRef = new WeakReference<>(manager);
-                        nextIconScanAt = 0;
+                        iconInventory.requestScan();
                         uiStateChanged();
                     });
                     Log.diag("PILL-STATE hook=on");
@@ -414,7 +404,7 @@ final class SystemUiController {
 
     private void hookStatusBarTint(ClassLoader cl) {
         hookAppearanceRegions(cl);
-        hookContentRootDraw(cl);
+        HolePuncher.setRootHook(drawHookInstaller::hookChainFor);
         hookBatteryBinder(cl);
         ComposeBatteryClip composeBattery = ComposeBatteryClip.install(module, cl);
         composeBatteryClip = composeBattery;
@@ -423,7 +413,7 @@ final class SystemUiController {
             // 反射链对 Compose 版本敏感；失败要让排障能看到，而不是静默降级。
             Log.diag("POEM compose battery clip unavailable");
         }
-        iconScanner.setComposeBattery(composeBattery);
+        iconInventory.setComposeBattery(composeBattery);
         SelectiveClip.setComposeBatteryAdapter(composeBattery);
         nativeCarrierClip = new NativeCarrierClip(module);
         SelectiveClip.setCarrierAdapters(nativeCarrierClip, composeCarrierClip);
@@ -457,12 +447,6 @@ final class SystemUiController {
         }
     }
 
-    private final java.util.Set<Class<?>> hookedClasses = new java.util.HashSet<>();
-
-    private void hookContentRootDraw(ClassLoader cl) {
-        HolePuncher.setRootHook(this::hookChainFor);
-    }
-
     private void hookBatteryBinder(ClassLoader cl) {
         try {
             Class<?> binder = Class.forName("com.android.systemui.statusbar.pipeline.battery.ui.binder.UnifiedBatteryViewBinder", false, cl);
@@ -475,8 +459,7 @@ final class SystemUiController {
                 if (chain.getArg(0) instanceof View view) {
                     handler.post(() -> {
                         if (windowsExhausted) return;
-                        iconScanner.markBattery(view);
-                        nextIconScanAt = 0;
+                        iconInventory.markBattery(view);
                         markDirty();
                     });
                 }
@@ -485,130 +468,6 @@ final class SystemUiController {
         } catch (Throwable t) {
             // 旧 ROM 用普通 View 电池走不到这里；留一条诊断区分「没有 Compose 电池」和「签名变了」。
             Log.diag("POEM battery binder hook unavailable: " + t.getClass().getSimpleName());
-        }
-    }
-
-    private final java.util.Map<java.lang.reflect.Method, Boolean> selectiveDrawHooks = new java.util.HashMap<>();
-
-    private boolean hookIconDraw(View view) {
-        String entry = view instanceof ViewGroup ? "dispatchDraw" : "onDraw";
-        for (Class<?> owner = view.getClass(); owner != null && owner != View.class;
-             owner = owner.getSuperclass()) {
-            try {
-                var method = owner.getDeclaredMethod(entry, android.graphics.Canvas.class);
-                if ("dispatchDraw".equals(entry)) {
-                    hookDrawClass(owner);
-                    return hookedClasses.contains(owner);
-                }
-                return selectiveDrawHooks.computeIfAbsent(method, m ->
-                        hookDrawMethod(m.getDeclaringClass(), m, entry));
-            } catch (NoSuchMethodException ignored) {
-                // The draw implementation may be inherited (e.g. a TextView clock).
-            } catch (RuntimeException | LinkageError ignored) {
-                return false;
-            }
-        }
-        return false;
-    }
-
-    private void hookChainFor(View v) {
-        Class<?> c = v.getClass();
-        while (c != null && c != Object.class) {
-            if (hasOwnDispatchDraw(c)) {
-                if (isBaseFrameworkClass(c)) {
-                    // 挖洞根本身是框架基类时，只能拦到全进程共用的 ViewGroup.dispatchDraw——
-                    // 不挂就挖不了洞。无关实例由拦截体首行的实例判断立即放行；
-                    // 实测该机型就是这条路径。告警只在首次挂上该类时打一次。
-                    if (!hookedClasses.contains(c)) {
-                        Log.w("POEM hole hook 打在全进程基类 " + c.getName()
-                                + "（挖洞根=" + v.getClass().getSimpleName()
-                                + "，换机型若卡顿先查此处）");
-                    }
-                }
-                hookDrawClass(c);
-                return;
-            }
-            c = c.getSuperclass();
-        }
-    }
-
-    /** 框架基类：挂它们的 dispatchDraw 会影响全进程所有同类 View。 */
-    private static boolean isBaseFrameworkClass(Class<?> c) {
-        if (c == null) {
-            return true;
-        }
-        String name = c.getName();
-        if (name == null) {
-            return true;
-        }
-        return "android.view.ViewGroup".equals(name)
-                || "android.view.View".equals(name)
-                || "android.widget.FrameLayout".equals(name)
-                || "android.widget.LinearLayout".equals(name)
-                || "android.widget.RelativeLayout".equals(name)
-                || "android.widget.ScrollView".equals(name);
-    }
-
-    private static boolean hasOwnDispatchDraw(Class<?> c) {
-        try {
-            for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
-                if (!"dispatchDraw".equals(m.getName())) {
-                    continue;
-                }
-                Class<?>[] ps = m.getParameterTypes();
-                if (ps.length == 1 && ps[0] == android.graphics.Canvas.class) {
-                    return true;
-                }
-            }
-        } catch (Throwable ignored) {
-
-        }
-        return false;
-    }
-
-    private void hookDrawClass(Class<?> owner) {
-        if (hookedClasses.contains(owner)) return;
-        try {
-            var target = owner.getDeclaredMethod("dispatchDraw", android.graphics.Canvas.class);
-            if (hookDrawMethod(owner, target, "dispatchDraw")) hookedClasses.add(owner);
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
-            // A failed reflection/installation is not a drawable target on a later scan.
-            Log.w("POEM dispatchDraw unavailable: " + owner.getName());
-        }
-    }
-
-    /** 给绘制入口挂 clipOutRect：进入前挖洞、退出前恢复，只对挖洞根/裁剪目标实例生效。 */
-    private boolean hookDrawMethod(Class<?> owner, java.lang.reflect.Method method, String what) {
-        try {
-            module.hook(method).intercept(chain -> {
-                Object receiver = chain.getThisObject();
-                if (!(receiver instanceof View view)
-                        || !(chain.getArg(0) instanceof android.graphics.Canvas canvas)) {
-                    return chain.proceed();
-                }
-                boolean selective = SelectiveClip.isTarget(view);
-                boolean legacy = !selective && HolePuncher.isRootFast(view);
-                if (!selective && !legacy) {
-                    return chain.proceed();
-                }
-                int saved = selective
-                        ? SelectiveClip.beginClip(canvas, view)
-                        : HolePuncher.beginClip(canvas, view);
-                try {
-                    return chain.proceed();
-                } finally {
-                    if (saved >= 0) {
-                        if (selective) SelectiveClip.endClip(canvas, saved);
-                        else HolePuncher.endClip(canvas, saved);
-                    }
-                }
-            });
-            Log.diag("POEM hole hook=" + what + " on " + owner.getName());
-            return true;
-        } catch (Throwable t) {
-            Log.w("POEM hole hook " + what + " on " + owner.getSimpleName()
-                    + " failed: " + t.getClass().getSimpleName());
-            return false;
         }
     }
 
@@ -724,7 +583,7 @@ final class SystemUiController {
             }
             // Restore the live status if the settings app process was recreated.
             playbackStatus.report(context, engine.state());
-            playbackStatus.reportIcons(context, lastIconInventory);
+            playbackStatus.reportIcons(context, iconInventory.report());
             if (configDirty) {
                 markDirty();
             }
@@ -987,7 +846,9 @@ final class SystemUiController {
             }
         }
         updateGeometry(container);
-        refreshIconInventory(screen.locked() ? lockHost.lockIconRoot(container, header) : container);
+        View iconRoot = screen.locked() ? lockHost.lockIconRoot(container, header) : container;
+        iconInventory.refresh(iconRoot);
+        StatusIconScanner.Scan iconScan = iconInventory.scan();
         refreshCutout(container);
         // A transparent lockscreen poetry layer must not cover an unselected battery.
         if (screen.locked() && iconScan != null && iconScan.composeBattery() != null
@@ -1090,76 +951,27 @@ final class SystemUiController {
         }
     }
 
-    private void refreshIconInventory(View root) {
-        if (root == null || !root.isAttachedToWindow() || !root.isShown()
-                || root.getWidth() <= 0 || root.getHeight() <= 0) {
-            clearIconScan();
-            scheduleTick(500L);
-            return;
-        }
-        if (iconLayoutWatch.get() != root) clearIconScan(); // Don't throttle a replacement behind its predecessor.
-        long now = SystemClock.uptimeMillis();
-        if (now < nextIconScanAt) {
-            // 补排到期 tick：被防抖推迟的扫描不能依赖下一次心跳。
-            scheduleTick(nextIconScanAt - now);
-            return;
-        }
-        nextIconScanAt = now + 1_500L;
-        watchIconLayout(root);
-        try {
-            iconScan = iconScanner.scan(root, this::hookIconDraw);
-            if (!iconScan.inventory().equals(lastIconInventory)) {
-                lastIconInventory = iconScan.inventory();
-                playbackStatus.reportIcons(context, lastIconInventory);
-                if (Log.debug()) Log.diag("POEM icon scan " + lastIconInventory);
-            }
-        } catch (Throwable t) {
-            clearIconScan();
-            // Keep a bounded retry for this same tree, not a tight scan on every event.
-            watchIconLayout(root);
-            nextIconScanAt = now + 1_500L;
-            scheduleTick(1_500L);
-            if (Log.debug()) Log.diag("POEM icon scan failed: " + t.getClass().getSimpleName());
-        }
-    }
-
-    private void watchIconLayout(View root) {
-        if (iconLayoutWatch.get() == root) return;
-        unwatchIconLayout();
-        iconLayoutWatch = new WeakReference<>(root);
-        root.addOnLayoutChangeListener(iconLayoutListener);
-    }
-
-    /** 摘掉图标布局监听；换根与所有清理路径（窗口解绑/耗尽/清扫描）都要走这里。 */
-    private void unwatchIconLayout() {
-        View previous = iconLayoutWatch.get();
-        if (previous != null) previous.removeOnLayoutChangeListener(iconLayoutListener);
-        iconLayoutWatch.clear();
-    }
-
     private void clearIconScan() {
+        iconInventory.clear();
+    }
+
+    private void clearIconVisualState() {
         checkedBatteryTunnel = null;
         SelectiveClip.resetCarriers();
-        unwatchIconLayout();
-        iconScan = null;
-        nextIconScanAt = 0;
         SelectiveClip.clear();
         runtime.setIconTunnels(List.of());
         lockCarrierRoute = "none";
-        if (lastIconInventory != null) {
-            lastIconInventory = null;
-            playbackStatus.reportIcons(context, null); // Remove live capabilities, not the persisted catalog.
-        }
     }
 
     private void prepareOcclusion(View container) {
-        View lockContent = screen.locked() ? lockHost.lockOccludeRoot(container, iconLayoutWatch.get()) : null;
+        View lockContent = screen.locked() ? lockHost.lockOccludeRoot(container, iconInventory.watchedRoot()) : null;
         runtime.setOccludeHost(screen.locked() ? lockContent : container);
         // A child may move or fade without a root layout callback. Recheck on each playback event.
         refreshSelectiveTargets(container);
     }
 
     private void refreshSelectiveTargets(View container) {
+        StatusIconScanner.Scan iconScan = iconInventory.scan();
         List<View> nativeCarriers = screen.locked() && nativeCarrierClip != null
                 ? nativeCarrierClip.find(container, runtime.overlayView()) : List.of();
         ComposeCarrierClip.Target composeCarrier = screen.locked() && composeCarrierClip != null

@@ -25,7 +25,7 @@ final class PlaybackStatusReporter {
         return thread;
     });
     private Report pending;
-    private IconReport pendingIcons;
+    private PendingIcons pendingIcons;
     private boolean sending;
 
     void report(Context context, PoemEngine.State phase) { enqueue(context, phase.name()); }
@@ -38,10 +38,10 @@ final class PlaybackStatusReporter {
         scheduleSend();
     }
 
-    synchronized void reportIcons(Context context, List<String> icons) {
+    synchronized void reportIcons(Context context, IconInventoryReport report) {
         if (context == null) return;
         Context app = context.getApplicationContext();
-        pendingIcons = new IconReport(app != null ? app : context, icons);
+        pendingIcons = new PendingIcons(app != null ? app : context, report);
         scheduleSend();
     }
 
@@ -54,13 +54,13 @@ final class PlaybackStatusReporter {
     private void sendPending() {
         while (true) {
             Report report;
-            IconReport iconReport;
+            PendingIcons icons;
             synchronized (this) {
                 report = pending;
                 pending = null;
-                iconReport = pendingIcons;
+                icons = pendingIcons;
                 pendingIcons = null;
-                if (report == null && iconReport == null) {
+                if (report == null && icons == null) {
                     sending = false;
                     return;
                 }
@@ -71,11 +71,17 @@ final class PlaybackStatusReporter {
                 extras.putString(PHASE_KEY, report.phase());
                 send(report.context(), METHOD, extras);
             }
-            if (iconReport != null) {
+            if (icons != null) {
                 Bundle extras = new Bundle();
-                List<String> icons = iconReport.icons();
-                extras.putStringArrayList(IconOcclusion.ICONS, icons == null ? null : new ArrayList<>(icons));
-                send(iconReport.context(), IconOcclusion.METHOD, extras);
+                IconInventoryReport inventory = icons.report();
+                extras.putStringArrayList(IconOcclusion.ICONS,
+                        inventory == null ? null : new ArrayList<>(inventory.keys()));
+                if (inventory != null) {
+                    extras.putBoolean(IconOcclusion.COMPLETE, inventory.complete());
+                    extras.putInt(IconOcclusion.VISITED_VIEWS, inventory.visitedViews());
+                    extras.putString(IconOcclusion.TRUNCATION_REASON, inventory.truncationReason());
+                }
+                send(icons.context(), IconOcclusion.METHOD, extras);
             }
         }
     }
@@ -91,5 +97,5 @@ final class PlaybackStatusReporter {
     }
 
     private record Report(Context context, String phase) {}
-    private record IconReport(Context context, List<String> icons) {}
+    private record PendingIcons(Context context, IconInventoryReport report) {}
 }

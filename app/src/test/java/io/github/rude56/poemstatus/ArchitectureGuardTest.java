@@ -13,7 +13,6 @@ import static org.junit.Assert.*;
 
 /** Android / Xposed integration contracts not exercised by host-side behavior tests. */
 public class ArchitectureGuardTest {
-    private static final Path SRC = Path.of("src/main/java/io/github/rude56/poemstatus");
     private static final Path XPOSED = Path.of("src/main/resources/META-INF/xposed");
 
     @Test public void moduleDeclaresOnlySystemUiAndNoNetworkPermission() throws IOException {
@@ -54,7 +53,7 @@ public class ArchitectureGuardTest {
                 + method(runtime, "void onDraw(") + method(source("SystemUiController.java"), "void onFrame(")
                 + method(runtime, "void updateOcclusion(") + method(clip, "void updateSegments(")
                 + method(clip, "void invalidateRange(") + method(clip, "void invalidateViews(");
-        for (String eventOnly : List.of("prepareOcclusion(", "refreshSelectiveTargets(", "iconScanner.scan(",
+        for (String eventOnly : List.of("prepareOcclusion(", "refreshSelectiveTargets(", "iconInventory.refresh(",
                 "collectDynamicTunnels(", "findInTree(", "setIconTunnels(")) {
             assertFalse("Event-only operation on the frame path: " + eventOnly, hot.contains(eventOnly));
         }
@@ -68,7 +67,7 @@ public class ArchitectureGuardTest {
     }
 
     @Test public void clipIsPerRootRestoredAndInvalidatedEveryPublishedFrame() throws IOException {
-        String hook = method(source("SystemUiController.java"), "boolean hookDrawMethod(");
+        String hook = method(source("DrawHookInstaller.java"), "private boolean hookDrawMethod(");
         assertTrue(hook.contains("HolePuncher.isRootFast(view)"));
         assertTrue(hook.matches("(?s).*finally\\s*\\{[^}]*HolePuncher\\.endClip\\(.*"));
         String hole = source("HolePuncher.java");
@@ -100,19 +99,11 @@ public class ArchitectureGuardTest {
         assertTrue(method(sampler, "void stopTracking(").contains("removeCallbacks(fallbackSample)"));
     }
 
-    private static String source(String name) throws IOException {
-        return Files.readString(SRC.resolve(name)).replaceAll("(?s)/\\*.*?\\*/|(?m)//[^\\n]*", " ");
+    private static String source(String name) {
+        return SourceContracts.code(SourceContracts.source(name));
     }
 
     private static String method(String source, String signature) {
-        int start = source.indexOf(signature);
-        assertTrue("Missing " + signature, start >= 0);
-        int open = source.indexOf('{', start), depth = 1;
-        assertTrue("Missing method body", open >= 0);
-        for (int i = open + 1; i < source.length(); i++) {
-            if (source.charAt(i) == '{') depth++;
-            if (source.charAt(i) == '}' && --depth == 0) return source.substring(open + 1, i);
-        }
-        throw new AssertionError("Unclosed " + signature);
+        return SourceContracts.body(source, signature);
     }
 }

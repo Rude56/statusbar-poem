@@ -42,7 +42,8 @@ import top.yukonga.miuix.kmp.preference.SwitchPreference
 fun IconOcclusionScreen() {
     val context = LocalContext.current
     val navigator = LocalNavigator.current
-    val liveIcons by ConfigProvider.scannedIcons().collectAsStateWithLifecycle()
+    val liveReport by ConfigProvider.scannedIcons().collectAsStateWithLifecycle()
+    val liveIcons = liveReport?.keys
     val choices = AppState.config.value.iconOcclusion
     var savedCatalog by remember { mutableStateOf(ConfigStore.readIconCatalog(context)) }
 
@@ -81,15 +82,18 @@ fun IconOcclusionScreen() {
                     } else ListItem(content = { Text(label) }, supportingContent = { Text(note) })
                 }
             }
-            if (liveIcons == null) {
+            val report = liveReport
+            val inventoryNotice = when {
+                report == null -> R.string.icon_occlusion_waiting
+                !report.complete -> R.string.icon_occlusion_partial
+                report.keys.isEmpty() -> R.string.icon_occlusion_empty
+                else -> null
+            }
+            if (inventoryNotice != null) {
                 item {
-                    if (miuix) MiuixText(stringResource(R.string.icon_occlusion_waiting), Modifier.padding(16.dp))
-                    else Text(stringResource(R.string.icon_occlusion_waiting), Modifier.padding(16.dp))
-                }
-            } else if (liveIcons.isNullOrEmpty()) {
-                item {
-                    if (miuix) MiuixText(stringResource(R.string.icon_occlusion_empty), Modifier.padding(16.dp))
-                    else Text(stringResource(R.string.icon_occlusion_empty), Modifier.padding(16.dp))
+                    val notice = stringResource(inventoryNotice)
+                    if (miuix) MiuixText(notice, Modifier.padding(16.dp))
+                    else Text(notice, Modifier.padding(16.dp))
                 }
             }
         }

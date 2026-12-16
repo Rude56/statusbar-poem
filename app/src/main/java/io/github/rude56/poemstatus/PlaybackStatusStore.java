@@ -13,8 +13,8 @@ import kotlinx.coroutines.flow.StateFlowKt;
 final class PlaybackStatusStore {
     private final MutableStateFlow<PoemEngine.State> state = StateFlowKt.MutableStateFlow(null);
     private final StateFlow<PoemEngine.State> observable = FlowKt.asStateFlow(state);
-    private final MutableStateFlow<List<String>> icons = StateFlowKt.MutableStateFlow(null);
-    private final StateFlow<List<String>> observableIcons = FlowKt.asStateFlow(icons);
+    private final MutableStateFlow<IconInventoryReport> icons = StateFlowKt.MutableStateFlow(null);
+    private final StateFlow<IconInventoryReport> observableIcons = FlowKt.asStateFlow(icons);
     private Session current;
 
     // null means there is no report from a live SystemUI process.
@@ -22,7 +22,7 @@ final class PlaybackStatusStore {
         return observable;
     }
 
-    StateFlow<List<String>> icons() { return observableIcons; }
+    StateFlow<IconInventoryReport> icons() { return observableIcons; }
 
     synchronized IBinder logSource() {
         return current != null && current.token.isBinderAlive() && state.getValue() != null ? current.token : null;
@@ -40,8 +40,8 @@ final class PlaybackStatusStore {
         if (bind(token)) state.setValue(phase);
     }
 
-    synchronized void updateIcons(IBinder token, List<String> keys) {
-        if (bind(token)) icons.setValue(keys);
+    synchronized void updateIcons(IBinder token, IconInventoryReport report) {
+        if (bind(token)) icons.setValue(report);
     }
 
     private boolean bind(IBinder token) {

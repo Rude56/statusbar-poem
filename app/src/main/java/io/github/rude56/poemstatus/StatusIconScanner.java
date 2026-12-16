@@ -15,14 +15,43 @@ import java.util.function.Predicate;
 
 /** Scans the currently bound status-bar window: the unlocked status bar, or the keyguard status bar while locked. */
 final class StatusIconScanner {
-    private static final int MAX_VIEWS = 384;
-    // 扫描只在主线程跑（tickInner → iconScanner.scan）；这两个缓存若将来移到后台线程需换并发容器。
+    static final int MAX_VIEWS = 384;
+    static final int MAX_DEPTH = 24;
+    /** Upper bound the settings process clamps a reported visitedViews to. */
+    static final int MAX_REPORTED_VISITED = 10_000;
+    // 扫描只在主线程跑（tickInner → IconInventoryTracker.refresh）；这两个缓存若将来移到后台线程需换并发容器。
     private final Map<Class<?>, Method> slotMethods = new HashMap<>();
     private final WeakHashMap<View, Boolean> boundBatteries = new WeakHashMap<>();
     private ComposeBatteryClip composeBattery;
 
     record Target(String key, View view) {}
-    record Scan(List<String> inventory, List<Target> targets, Object composeBattery) {}
+    record Scan(List<String> inventory, List<Target> targets, Object composeBattery,
+                boolean truncated, int visitedViews, String truncationReason) {}
+
+    static final class ScanBudget {
+        int remaining = MAX_VIEWS;
+        int visited;
+        boolean truncated;
+        String truncationReason = "";
+
+        boolean enter(int depth, int targetCount) {
+            if (depth > MAX_DEPTH) { truncate("depth-limit"); return false; }
+            if (remaining <= 0) { truncate("view-limit"); return false; }
+            if (targetCount >= IconOcclusion.MAX_ICONS) { truncate("target-limit"); return false; }
+            remaining--;
+            visited++;
+            return true;
+        }
+
+        /**
+         * Records a budget failure. The reasons come from here, plus "inventory-limit"
+         * which scan() adds after cleanInventoryDetailed() caps the sorted key list.
+         */
+        void truncate(String reason) {
+            truncated = true;
+            if (truncationReason.isEmpty()) truncationReason = reason;
+        }
+    }
 
     void markBattery(View view) { boundBatteries.put(view, true); }
     void setComposeBattery(ComposeBatteryClip clip) { composeBattery = clip; }
@@ -32,18 +61,22 @@ final class StatusIconScanner {
         var targets = new ArrayList<Target>();
         var batteries = new ArrayList<Object>(1);
         var seen = new java.util.HashSet<String>();
-        visit(root, 0, null, null, new int[]{MAX_VIEWS}, installDrawHook, keys, targets, batteries, seen);
+        var budget = new ScanBudget();
+        visit(root, 0, null, null, budget, installDrawHook, keys, targets, batteries, seen);
         Object battery = batteries.size() == 1 ? batteries.get(0) : null;
         if (battery != null) addKey(seen, keys, IconOcclusion.BATTERY);
         else if (!batteries.isEmpty()) addKey(seen, keys, IconOcclusion.unsupported(IconOcclusion.BATTERY));
-        return new Scan(IconOcclusion.cleanInventory(keys), targets, battery);
+        IconOcclusion.CleanInventory inventory = IconOcclusion.cleanInventoryDetailed(keys);
+        if (inventory.truncated()) budget.truncate("inventory-limit");
+        return new Scan(inventory.keys(), List.copyOf(targets), battery,
+                budget.truncated, budget.visited, budget.truncationReason);
     }
 
     private void visit(View view, int depth, String group, String composeKey,
-                       int[] budget, Predicate<View> hook, List<String> keys, List<Target> targets,
+                       ScanBudget budget, Predicate<View> hook, List<String> keys, List<Target> targets,
                        List<Object> batteries, java.util.HashSet<String> seen) {
-        if (depth > 24 || budget[0]-- <= 0 || targets.size() >= IconOcclusion.MAX_ICONS
-                || !view.isAttachedToWindow() || !view.isShown() || view.getAlpha() <= 0f
+        if (!budget.enter(depth, targets.size())) return;
+        if (!view.isAttachedToWindow() || !view.isShown() || view.getAlpha() <= 0f
                 || view.getWidth() <= 0 || view.getHeight() <= 0) return;
         String id = resourceName(view);
         String type = view.getClass().getName();
@@ -111,9 +144,15 @@ final class StatusIconScanner {
             return;
         }
         if (view instanceof ViewGroup children) {
-            for (int i = 0; i < children.getChildCount() && budget[0] > 0; i++) {
+            int i = 0;
+            for (; i < children.getChildCount() && budget.remaining > 0; i++) {
                 visit(children.getChildAt(i), depth + 1, group, composeKey, budget, hook, keys, targets, batteries, seen);
+                if (targets.size() >= IconOcclusion.MAX_ICONS && i + 1 < children.getChildCount()) {
+                    budget.truncate("target-limit");
+                    break;
+                }
             }
+            if (i < children.getChildCount() && budget.remaining == 0) budget.truncate("view-limit");
         }
     }
 

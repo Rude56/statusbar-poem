@@ -1,16 +1,12 @@
 package io.github.rude56.poemstatus
 
-import java.nio.file.Files
-import java.nio.file.Path
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Source-level contracts for UI behavior that needs Compose/runtime integration. */
 class MiuixUiContractTest {
-    private fun source(relative: String): String = Files.readString(
-        Path.of("src/main/java/io/github/rude56/poemstatus").resolve(relative),
-    )
+    private fun source(relative: String): String = SourceContracts.source(relative)
 
     @Test fun floatingIndicatorSeparatesTapFromPagerSelectionFeedback() {
         val bar = source("ui/component/FloatingBottomBar.kt")
@@ -29,6 +25,16 @@ class MiuixUiContractTest {
         assertTrue(editor.contains("PoemTextCodec.MAX_IMPORT_CHARS"))
         assertTrue(editor.contains("write.join()"))
         assertTrue(editor.contains("showToast(savedMsg)"))
+    }
+
+    @Test fun partialIconInventoryIsClearlyMarkedAsIncomplete() {
+        val screen = source("ui/screen/settings/IconOcclusionScreen.kt")
+        assertTrue(screen.contains("val report = liveReport"))
+        assertTrue(screen.contains("!report.complete"))
+        assertTrue(screen.contains("report.keys.isEmpty()"))
+        assertTrue(screen.contains("R.string.icon_occlusion_partial"))
+        assertTrue(SourceContracts.read(SourceContracts.RES.resolve("values/strings.xml"))
+            .contains("未列出的图标可能尚未识别"))
     }
 
     @Test fun longConfirmDialogScrollsOnlyContentAndKeepsActionsOutsideIt() {

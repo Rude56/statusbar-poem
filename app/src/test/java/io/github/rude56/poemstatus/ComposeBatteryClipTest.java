@@ -125,8 +125,7 @@ public class ComposeBatteryClipTest {
     }
 
     @Test public void optionalSizeLookupIsIndependentOfRequiredAdapterSetup() throws Exception {
-        String source = java.nio.file.Files.readString(java.nio.file.Path.of(
-                "src/main/java/io/github/rude56/poemstatus/ComposeBatteryClip.java"));
+        String source = SourceContracts.source("ComposeBatteryClip.java");
         assertTrue(source.contains("size = optionalSize(coord)"));
         assertTrue(source.contains("coord.getMethod(\"getSize-YbymL2g\")"));
         assertTrue(source.contains("method.getReturnType() == long.class"));
